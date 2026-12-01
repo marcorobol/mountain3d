@@ -36,4 +36,4 @@ This is an original educational terrain generator, not a reconstruction of the O
 
 ## Hollow shell
 
-The web builder exports a double-wall, open-bottom shell. Its **Shell thickness** slider controls the structural material between the external mountain surface and its inset internal ceiling (10–30 mm). The underside central cavity is intentionally open. In the slicer use **0–5% infill** only for local support; do not add a bottom skin that would close the cavity.
+The web builder exports a double-wall, open-bottom shell. Its **Shell thickness** slider controls the vertical structural spacing between the external mountain surface and its internal ceiling (10–30 mm). The inner shell retains the outer mesh's XY topology to prevent self-intersections on irregular facets. The underside central cavity is intentionally open. In the slicer use **0–5% infill** only for local support; do not add a bottom skin that would close the cavity.

@@ -356,9 +356,9 @@ class MOUNTAIN_OT_import_json(bpy.types.Operator, ImportHelper):
             # import with its flat lower surface.
             if payload.get("version") == 2:
                 raw_inner = payload.get("innerVertices", [])
-                if len(raw_inner) != len(raw_vertices):
+                if raw_inner and len(raw_inner) != len(raw_vertices):
                     raise ValueError("The shell's inner surface is malformed.")
-                inner_vertices = [tuple(raw_inner[index:index + 3]) for index in range(0, len(raw_inner), 3)]
+                inner_vertices = [tuple(raw_inner[index:index + 3]) for index in range(0, len(raw_inner), 3)] if raw_inner else [(x, y, 0.0) for x, y, _ in vertices]
             else:
                 inner_vertices = [(x, y, 0.0) for x, y, _ in vertices]
             solid_vertices = vertices + inner_vertices

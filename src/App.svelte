@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import * as THREE from 'three';
-  import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
   let viewport;
   let renderer;
@@ -88,6 +88,119 @@
       edgeMap.forEach((edge) => { if (edge) triangles.push([edge[0], edge[1], index]); });
     });
     return triangles.filter(([a, b, c]) => a < points.length && b < points.length && c < points.length);
+  }
+
+  function boundaryEdgesFromFaces(indices) {
+    const counts = new Map();
+    for (let i = 0; i < indices.length; i += 3) {
+      const face = [indices[i], indices[i + 1], indices[i + 2]];
+      [[face[0], face[1]], [face[1], face[2]], [face[2], face[0]]].forEach(([a, b]) => {
+        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+        counts.set(key, counts.has(key) ? null : [a, b]);
+      });
+    }
+    return [...counts.values()].filter(Boolean);
+  }
+
+  function insetGroundBoundary(outerPositions, boundaryEdges, thickness) {
+    const count = outerPositions.length / 3;
+    const inner = [];
+    for (let i = 0; i < count; i += 1) {
+      inner.push(outerPositions[i * 3], outerPositions[i * 3 + 1], Math.max(0, outerPositions[i * 3 + 2] - thickness));
+    }
+    // Build closed boundary loops from edges. Only loops lying on Z=0 are
+    // offset; this gives the model a real, level ground rim around the cavity.
+    const adjacency = new Map();
+    boundaryEdges.forEach(([a, b]) => {
+      if (outerPositions[a * 3 + 2] > 0.01 || outerPositions[b * 3 + 2] > 0.01) return;
+      adjacency.set(a, [...(adjacency.get(a) ?? []), b]);
+      adjacency.set(b, [...(adjacency.get(b) ?? []), a]);
+    });
+    const seen = new Set();
+    adjacency.forEach((neighbors, start) => {
+      if (seen.has(start) || neighbors.length !== 2) return;
+      const loop = [start];
+      let previous = -1;
+      let current = start;
+      while (true) {
+        seen.add(current);
+        const next = (adjacency.get(current) ?? []).find((value) => value !== previous);
+        if (next === undefined || next === start) break;
+        loop.push(next);
+        previous = current;
+        current = next;
+        if (loop.length > count) return;
+      }
+      if (loop.length < 3) return;
+      let area = 0;
+      loop.forEach((index, i) => {
+        const next = loop[(i + 1) % loop.length];
+        area += outerPositions[index * 3] * outerPositions[next * 3 + 1] - outerPositions[next * 3] * outerPositions[index * 3 + 1];
+      });
+      const direction = area >= 0 ? 1 : -1;
+      loop.forEach((index, i) => {
+        const previousIndex = loop[(i - 1 + loop.length) % loop.length];
+        const nextIndex = loop[(i + 1) % loop.length];
+        const px = outerPositions[previousIndex * 3], py = outerPositions[previousIndex * 3 + 1];
+        const x = outerPositions[index * 3], y = outerPositions[index * 3 + 1];
+        const nx = outerPositions[nextIndex * 3], ny = outerPositions[nextIndex * 3 + 1];
+        const ax = x - px, ay = y - py, bx = nx - x, by = ny - y;
+        const al = Math.hypot(ax, ay) || 1, bl = Math.hypot(bx, by) || 1;
+        // For a CCW boundary, the interior lies to the left of each edge.
+        let ix = direction * (-ay / al - by / bl);
+        let iy = direction * (ax / al + bx / bl);
+        const length = Math.hypot(ix, iy) || 1;
+        ix = (ix / length) * thickness;
+        iy = (iy / length) * thickness;
+        inner[index * 3] = x + ix;
+        inner[index * 3 + 1] = y + iy;
+        inner[index * 3 + 2] = 0;
+      });
+    });
+    return inner;
+  }
+
+  function makeBooleanHollowGeometry(topPositions, topFaces, wallThickness) {
+    const count = topPositions.length / 3;
+    const boundaryEdges = boundaryEdgesFromFaces(topFaces);
+    // Calculate normal directions from the external faceted terrain. Moving
+    // inner vertices along these normals creates matching, parallel facets.
+    const topGeometry = new THREE.BufferGeometry();
+    topGeometry.setAttribute('position', new THREE.Float32BufferAttribute(topPositions, 3));
+    topGeometry.setIndex(topFaces);
+    topGeometry.computeVertexNormals();
+    const normals = topGeometry.getAttribute('normal');
+    const rimPositions = insetGroundBoundary(topPositions, boundaryEdges, wallThickness);
+    const boundaryVertices = new Set(boundaryEdges.flat());
+    const innerPositions = [];
+    for (let i = 0; i < count; i += 1) {
+      const x = topPositions[i * 3], y = topPositions[i * 3 + 1], z = topPositions[i * 3 + 2];
+      if (boundaryVertices.has(i) && z <= 0.01) {
+        innerPositions.push(rimPositions[i * 3], rimPositions[i * 3 + 1], 0);
+        continue;
+      }
+      let nx = normals.getX(i), ny = normals.getY(i), nz = normals.getZ(i);
+      if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      innerPositions.push(x - nx * wallThickness, y - ny * wallThickness, Math.max(0, z - nz * wallThickness));
+    }
+    const positions = topPositions.concat(innerPositions);
+    const indices = topFaces.slice();
+    for (let i = 0; i < topFaces.length; i += 3) indices.push(topFaces[i + 2] + count, topFaces[i + 1] + count, topFaces[i] + count);
+    boundaryEdges.forEach(([a, b]) => indices.push(a, b, b + count, a + count));
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  function geometryForStl(geometry) {
+    const position = geometry.getAttribute('position');
+    const index = geometry.getIndex();
+    return {
+      positions: Array.from(position.array),
+      indices: index ? Array.from(index.array) : Array.from({ length: position.count }, (_, value) => value),
+    };
   }
 
   function generateSecondarySummits(random) {
@@ -181,43 +294,7 @@
         facetTriangles.push([a, b, c]);
       }
     });
-    // Build a true double-wall shell. The inner surface is inset and becomes
-    // the ceiling visible from below; the central underside is left open.
-    const topVertexCount = points.length;
-    const solidPositions = positions.slice();
-    const solidColors = colorsArray.slice();
-    const innerVertices = [];
-    points.forEach((point, index) => {
-      const outerZ = positions[index * 3 + 2];
-      const isGround = point.ground;
-      const inner = [
-        isGround ? point.x : point.x * 0.92,
-        isGround ? point.y : point.y * 0.92,
-        isGround ? 0 : Math.max(2, outerZ - settings.shellThickness),
-      ];
-      innerVertices.push(...inner);
-      solidPositions.push(...inner);
-      solidColors.push(colors.base.r, colors.base.g, colors.base.b);
-    });
-    const solidIndices = indices.slice();
-    const edgeMap = new Map();
-    for (let index = 0; index < indices.length; index += 3) {
-      const face = [indices[index], indices[index + 1], indices[index + 2]];
-      // Reversed inner face: it is visible from the underside of the shell.
-      solidIndices.push(face[2] + topVertexCount, face[1] + topVertexCount, face[0] + topVertexCount);
-      [[face[0], face[1]], [face[1], face[2]], [face[2], face[0]]].forEach(([a, b]) => {
-        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-        edgeMap.set(key, edgeMap.has(key) ? null : [a, b]);
-      });
-    }
-    edgeMap.forEach((edge) => {
-      if (edge) solidIndices.push(edge[0], edge[1], edge[1] + topVertexCount, edge[0] + topVertexCount);
-    });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(solidPositions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(solidColors, 3));
-    geometry.setIndex(solidIndices);
-    geometry.computeVertexNormals();
+    const geometry = makeBooleanHollowGeometry(positions, indices, settings.shellThickness);
     geometry.computeBoundingSphere();
     // Keep an explicit base color as a reliable fallback across WebGL color
     // management settings; the vertex colors still provide subtle elevation
@@ -259,47 +336,22 @@
       units: 'mm',
       settings: { ...settings },
       secondarySummits,
-      // Export the top mesh only; Blender reconstructs the same flat solid
-      // underside before its STL export.
       vertices: positions.slice(),
-      innerVertices,
       faces: indices.slice(),
     };
-    printableStlMesh = {
-      positions: Array.from(geometry.getAttribute('position').array),
-      indices: Array.from(geometry.getIndex().array),
-    };
+    printableStlMesh = geometryForStl(geometry);
     return { segments: 0, heights: [] };
   }
 
   function makeImportedTerrain() {
     const positions = importedTop.vertices.slice();
     const indices = importedTop.faces.slice();
-    const count = positions.length / 3;
-    const innerVertices = [];
-    for (let i = 0; i < count; i += 1) {
-      const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
-      const ground = z <= 0.01;
-      innerVertices.push(ground ? x : x * 0.92, ground ? y : y * 0.92, ground ? 0 : Math.max(2, z - settings.shellThickness));
-    }
-    const allPositions = positions.concat(innerVertices);
-    const solidIndices = indices.slice();
-    const edges = new Map();
     const facets = [];
     for (let i = 0; i < indices.length; i += 3) {
       const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
       facets.push([a, b, c]);
-      solidIndices.push(c + count, b + count, a + count);
-      [[a, b], [b, c], [c, a]].forEach(([u, v]) => {
-        const key = u < v ? `${u}:${v}` : `${v}:${u}`;
-        edges.set(key, edges.has(key) ? null : [u, v]);
-      });
     }
-    edges.forEach((edge) => { if (edge) solidIndices.push(edge[0], edge[1], edge[1] + count, edge[0] + count); });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(allPositions, 3));
-    geometry.setIndex(solidIndices);
-    geometry.computeVertexNormals();
+    const geometry = makeBooleanHollowGeometry(positions, indices, settings.shellThickness);
     geometry.computeBoundingSphere();
     const terrain = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#b7d0bc', flatShading: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
     terrain.name = 'Imported mountain terrain';
@@ -318,11 +370,8 @@
     });
     terrain.visible = settings.showTerrain;
     model.add(terrain);
-    exportMesh = { format: 'mountain3d-json', version: 2, units: 'mm', settings: { ...settings }, vertices: positions, innerVertices, faces: indices };
-    printableStlMesh = {
-      positions: Array.from(geometry.getAttribute('position').array),
-      indices: Array.from(geometry.getIndex().array),
-    };
+    exportMesh = { format: 'mountain3d-json', version: 2, units: 'mm', settings: { ...settings }, vertices: positions, faces: indices };
+    printableStlMesh = geometryForStl(geometry);
     return { segments: 0, heights: [] };
   }
 
