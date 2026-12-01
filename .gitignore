@@ -1,0 +1,27 @@
+# Node / Vite
+node_modules/
+dist/
+.svelte-kit/
+.vite/
+*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Blender / Python
+__pycache__/
+*.py[cod]
+*.blend1
+*.blend2
+*.blend-backup
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+tmp/

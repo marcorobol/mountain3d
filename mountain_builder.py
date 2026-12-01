@@ -12,7 +12,10 @@ GRID_CELL for a smoother model after the assembly has been tested.
 
 import bpy
 import math
+import random
+import json
 from mathutils import Vector
+from bpy_extras.io_utils import ImportHelper
 
 
 COLLECTION_NAME = "MountainBuilder"
@@ -25,15 +28,12 @@ def prop_update(self, context):
 
 class MountainSettings(bpy.types.PropertyGroup):
     base_size: bpy.props.FloatProperty(name="Base size", default=300.0, min=100.0, max=1000.0, unit="LENGTH")
-    base_thickness: bpy.props.FloatProperty(name="Base thickness", default=6.0, min=2.0, max=30.0, unit="LENGTH")
-    ring_width: bpy.props.FloatProperty(name="Ring width", default=18.0, min=8.0, max=50.0, unit="LENGTH")
-    ring_height: bpy.props.FloatProperty(name="Ring height", default=12.0, min=4.0, max=40.0, unit="LENGTH")
     mountain_height: bpy.props.FloatProperty(name="Mountain height", default=108.0, min=30.0, max=300.0, unit="LENGTH")
     slice_thickness: bpy.props.FloatProperty(name="Slice thickness", default=6.0, min=2.0, max=20.0, unit="LENGTH")
-    grid_cell: bpy.props.FloatProperty(name="Terrain cell", default=6.0, min=3.0, max=20.0, unit="LENGTH")
+    facet_count: bpy.props.IntProperty(name="Facet grid", default=5, min=2, max=10)
+    random_seed: bpy.props.IntProperty(name="Random seed", default=17, min=1, max=99)
+    roughness: bpy.props.FloatProperty(name="Terrain variation", default=0.35, min=0.0, max=0.8)
     printer_bed: bpy.props.FloatProperty(name="Printer bed", default=220.0, min=100.0, max=1000.0, unit="LENGTH")
-    compass_diameter: bpy.props.FloatProperty(name="Compass diameter", default=46.0, min=20.0, max=100.0, unit="LENGTH")
-    compass_angle: bpy.props.FloatProperty(name="Compass angle", default=0.0, min=-360.0, max=360.0, unit="ROTATION")
 
 
 def get_collection():
@@ -91,8 +91,8 @@ def add_box_mesh(verts, faces, x0, x1, y0, y1, z0, z1):
 def mountain_height(x, y, max_height):
     """An invented, asymmetric mountain with a summit, ridge, bowl and gully."""
     # Broad footprint / soft edge.
-    footprint = max(0.0, 1.0 - ((x / 137.0) ** 2 + (y / 125.0) ** 2))
-    footprint = footprint ** 0.35
+    footprint = max(0.0, 1.0 - ((x / 116.0) ** 2 + (y / 106.0) ** 2))
+    footprint = footprint ** 0.72
 
     summit = 0.90 * math.exp(-(((x + 35.0) / 58.0) ** 2 + ((y - 30.0) / 52.0) ** 2))
     secondary = 0.42 * math.exp(-(((x - 70.0) / 68.0) ** 2 + ((y + 60.0) / 42.0) ** 2))
@@ -155,39 +155,109 @@ def make_ring(settings):
     return mesh_object("BaseRing_PrintParts", verts, faces, "ring")
 
 
-def make_slices(settings):
+def make_faceted_mountain(settings):
+    """Create a closed, deliberately low-poly solid with broad triangular faces."""
     size = settings.base_size
     half = size / 2.0
-    cell = settings.grid_cell
-    thickness = settings.slice_thickness
-    base_z = settings.base_thickness
+    segments = settings.facet_count
+    base_z = 0.0
     height = settings.mountain_height
-    count = max(1, math.ceil(height / thickness))
-    # Use one object per slice. The cell runs are contiguous boxes, producing
-    # robust, support-free contour layers that slicers can process reliably.
-    for layer in range(count):
-        z0 = base_z + layer * thickness
-        z1 = base_z + min((layer + 1) * thickness, height)
-        verts, faces = [], []
-        y = -half + cell / 2.0
-        row = 0
-        while y < half:
-            x = -half
-            active_start = None
-            while x < half:
-                x_center = x + cell / 2.0
-                active = mountain_height(x_center, y, height) >= (layer + 1) * thickness
-                if active and active_start is None:
-                    active_start = x
-                if (not active or x + cell >= half) and active_start is not None:
-                    end = x + cell if active and x + cell >= half else x
-                    add_box_mesh(verts, faces, active_start, min(end, half), y - cell / 2.0, y + cell / 2.0, z0, z1)
-                    active_start = None
-                x += cell
-            y += cell
-            row += 1
-        if verts:
-            mesh_object("TerrainSlice_%03d" % (layer + 1), verts, faces, "terrain_slice")
+    verts = []
+    faces = []
+    top_triangles = []
+    rng = random.Random(settings.random_seed)
+    cell = size / segments
+    top_index = []
+    bottom_index = []
+    for j in range(segments + 1):
+        y = -half + size * j / segments
+        top_row, bottom_row = [], []
+        for i in range(segments + 1):
+            x = -half + size * i / segments
+            if 0 < i < segments:
+                x += rng.uniform(-0.28, 0.28) * cell
+            if 0 < j < segments:
+                y_point = y + rng.uniform(-0.28, 0.28) * cell
+            else:
+                y_point = y
+            top_row.append(len(verts))
+            is_margin = i == 0 or i == segments or j == 0 or j == segments
+            h = 0.0 if is_margin else mountain_height(x, y_point, height) * (1.0 + settings.roughness * rng.uniform(-0.5, 0.5))
+            verts.append((x, y_point, base_z + max(0.0, h)))
+            bottom_row.append(len(verts))
+            verts.append((x, y, base_z))
+        top_index.append(top_row)
+        bottom_index.append(bottom_row)
+
+    for j in range(segments):
+        for i in range(segments):
+            a, b = top_index[j][i], top_index[j][i + 1]
+            c, d = top_index[j + 1][i + 1], top_index[j + 1][i]
+            h00 = verts[a][2] - base_z
+            h10 = verts[b][2] - base_z
+            h11 = verts[c][2] - base_z
+            h01 = verts[d][2] - base_z
+            # Do not create flat cells outside the mountain footprint. They
+            # would overlap the floor at exactly the same Z height.
+            if max(h00, h10, h11, h01) > 0.5:
+                # Alternating diagonals avoid a repetitive regular grid pattern.
+                if (i + j) % 2:
+                    triangles = [(a, b, d), (b, c, d)]
+                else:
+                    triangles = [(a, b, c), (a, c, d)]
+                faces.extend(triangles)
+                top_triangles.extend(triangles)
+            ba, bb = bottom_index[j][i], bottom_index[j][i + 1]
+            bc, bd = bottom_index[j + 1][i + 1], bottom_index[j + 1][i]
+            if max(h00, h10, h11, h01) > 0.5:
+                faces.extend([(ba, bd, bb), (bb, bd, bc)])
+
+    # Close the four outer walls.
+    for i in range(segments):
+        faces.append((top_index[0][i], top_index[0][i + 1], bottom_index[0][i + 1], bottom_index[0][i]))
+        faces.append((top_index[segments][i + 1], top_index[segments][i], bottom_index[segments][i], bottom_index[segments][i + 1]))
+        faces.append((top_index[i + 1][0], top_index[i][0], bottom_index[i][0], bottom_index[i + 1][0]))
+        faces.append((top_index[i][segments], top_index[i + 1][segments], bottom_index[i + 1][segments], bottom_index[i][segments]))
+
+    obj = mesh_object("Mountain_LowPoly_Faceted", verts, faces, "faceted_mountain")
+    obj.show_wire = True
+    obj.show_all_edges = True
+    palette = ["Mountain Snow", "Mountain Light", "Mountain Mid", "Mountain Shadow"]
+    colors = [(0.92, 0.94, 0.90, 1), (0.76, 0.82, 0.78, 1), (0.56, 0.64, 0.61, 1), (0.36, 0.45, 0.44, 1)]
+    for name, color in zip(palette, colors):
+        mat = bpy.data.materials.new(name)
+        mat.diffuse_color = color
+        obj.data.materials.append(mat)
+    for poly in obj.data.polygons:
+        poly.use_smooth = False
+        if poly.normal.z > 0.5:
+            poly.material_index = min(3, int((poly.center.z - base_z) / max(1.0, height) * 3.0))
+        else:
+            poly.material_index = 2
+
+    # Angle labels are preview-only Blender text objects. They are deliberately
+    # separate from the printable mesh and can be hidden before STL export.
+    label_material = bpy.data.materials.new("Preview angle labels")
+    label_material.diffuse_color = (0.03, 0.04, 0.04, 1)
+    for label_number, tri in enumerate(top_triangles):
+        p0, p1, p2 = (Vector(verts[index]) for index in tri)
+        normal = (p1 - p0).cross(p2 - p0).normalized()
+        if normal.z < 0:
+            normal.negate()
+        angle = round(math.degrees(math.atan2(math.sqrt(normal.x ** 2 + normal.y ** 2), abs(normal.z))))
+        center = (p0 + p1 + p2) / 3.0 + normal * 1.5
+        bpy.ops.object.text_add(location=center)
+        text = bpy.context.object
+        text.data.body = "%d°" % angle
+        text.data.align_x = "CENTER"
+        text.data.align_y = "CENTER"
+        text.data.size = 5.5
+        text.data.extrude = 0.0
+        text.rotation_mode = "QUATERNION"
+        text.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(normal)
+        text.data.materials.append(label_material)
+        link_object(text, "Preview_Angle_%03d" % label_number, "angle_label")
+    return obj
 
 
 def add_cylinder(name, location, radius, depth, angle, category):
@@ -238,10 +308,7 @@ def add_compass(settings):
 
 def build_model(settings):
     clear_collection()
-    make_base_tiles(settings)
-    make_ring(settings)
-    make_slices(settings)
-    add_compass(settings)
+    make_faceted_mountain(settings)
 
     # Helpful scene metadata for future exporters.
     scene = bpy.context.scene
@@ -260,6 +327,86 @@ class MOUNTAIN_OT_generate(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MOUNTAIN_OT_import_json(bpy.types.Operator, ImportHelper):
+    bl_idname = "mountain.import_json"
+    bl_label = "Import Mountain JSON"
+    bl_options = {"REGISTER", "UNDO"}
+    filename_ext = ".json"
+    filter_glob: bpy.props.StringProperty(default="*.json", options={"HIDDEN"})
+
+    def execute(self, context):
+        try:
+            with open(self.filepath, "r", encoding="utf-8") as source:
+                payload = json.load(source)
+            if payload.get("format") != "mountain3d-json" or payload.get("version") not in (1, 2):
+                raise ValueError("This is not a supported Mountain 3D JSON export.")
+            raw_vertices = payload["vertices"]
+            raw_faces = payload["faces"]
+            if len(raw_vertices) % 3 or len(raw_faces) % 3:
+                raise ValueError("The mesh data is malformed.")
+            vertices = [tuple(raw_vertices[index:index + 3]) for index in range(0, len(raw_vertices), 3)]
+            top_faces = [tuple(raw_faces[index:index + 3]) for index in range(0, len(raw_faces), 3)]
+            if not vertices or not top_faces:
+                raise ValueError("The exported mesh is empty.")
+
+            clear_collection()
+            count = len(vertices)
+            # Version 2 contains an inset inner surface: a strong, hollow,
+            # open-bottom shell. Version 1 remains supported as a solid legacy
+            # import with its flat lower surface.
+            if payload.get("version") == 2:
+                raw_inner = payload.get("innerVertices", [])
+                if len(raw_inner) != len(raw_vertices):
+                    raise ValueError("The shell's inner surface is malformed.")
+                inner_vertices = [tuple(raw_inner[index:index + 3]) for index in range(0, len(raw_inner), 3)]
+            else:
+                inner_vertices = [(x, y, 0.0) for x, y, _ in vertices]
+            solid_vertices = vertices + inner_vertices
+            faces = list(top_faces) + [(c + count, b + count, a + count) for a, b, c in top_faces]
+            edge_count = {}
+            for a, b, c in top_faces:
+                for left, right in ((a, b), (b, c), (c, a)):
+                    key = tuple(sorted((left, right)))
+                    edge_count[key] = edge_count.get(key, 0) + 1
+            for (a, b), occurrences in edge_count.items():
+                if occurrences == 1:
+                    faces.append((a, b, b + count, a + count))
+            obj = mesh_object("Mountain_Imported_From_Web", solid_vertices, faces, "faceted_mountain")
+            obj.show_wire = True
+            obj.show_all_edges = True
+            obj["source"] = "Mountain 3D web export"
+            obj["web_settings"] = json.dumps(payload.get("settings", {}))
+
+            material = bpy.data.materials.new("Imported mountain")
+            material.diffuse_color = (0.76, 0.82, 0.78, 1)
+            obj.data.materials.append(material)
+
+            label_material = bpy.data.materials.new("Preview angle labels")
+            label_material.diffuse_color = (0.03, 0.04, 0.04, 1)
+            for number, (a, b, c) in enumerate(top_faces):
+                p0, p1, p2 = Vector(vertices[a]), Vector(vertices[b]), Vector(vertices[c])
+                normal = (p1 - p0).cross(p2 - p0).normalized()
+                if normal.z < 0:
+                    normal.negate()
+                angle = round(math.degrees(math.atan2(math.hypot(normal.x, normal.y), abs(normal.z))))
+                bpy.ops.object.text_add(location=(p0 + p1 + p2) / 3.0 + normal * 1.5)
+                text = bpy.context.object
+                text.data.body = "%d°" % angle
+                text.data.align_x = "CENTER"
+                text.data.align_y = "CENTER"
+                text.data.size = 5.5
+                text.rotation_mode = "QUATERNION"
+                text.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(normal)
+                text.data.materials.append(label_material)
+                link_object(text, "Preview_Angle_%03d" % number, "angle_label")
+            description = "hollow shell" if payload.get("version") == 2 else "solid"
+            self.report({"INFO"}, "Imported web mountain as a printable %s" % description)
+            return {"FINISHED"}
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+
+
 class MOUNTAIN_PT_panel(bpy.types.Panel):
     bl_label = "Mountain Builder"
     bl_idname = "MOUNTAIN_PT_panel"
@@ -273,22 +420,20 @@ class MOUNTAIN_PT_panel(bpy.types.Panel):
         col = layout.column(align=True)
         col.label(text="Printable invented mountain")
         col.prop(s, "base_size")
-        col.prop(s, "base_thickness")
-        col.prop(s, "ring_width")
-        col.prop(s, "ring_height")
         col.separator()
         col.prop(s, "mountain_height")
         col.prop(s, "slice_thickness")
-        col.prop(s, "grid_cell")
+        col.prop(s, "facet_count")
+        col.prop(s, "random_seed")
+        col.prop(s, "roughness")
         col.separator()
         col.prop(s, "printer_bed")
-        col.prop(s, "compass_diameter")
-        col.prop(s, "compass_angle")
         col.operator("mountain.generate", icon="FILE_REFRESH")
+        col.operator("mountain.import_json", icon="IMPORT")
         layout.label(text="N-panel: View 3D > Mountain")
 
 
-CLASSES = (MountainSettings, MOUNTAIN_OT_generate, MOUNTAIN_PT_panel)
+CLASSES = (MountainSettings, MOUNTAIN_OT_generate, MOUNTAIN_OT_import_json, MOUNTAIN_PT_panel)
 
 
 def register():
