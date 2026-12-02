@@ -15,7 +15,19 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   let printableStlMesh = null;
   let importedTop = null;
   let fileInput;
-  let settings = {
+  // Slider ranges of every model setting: [min, max, step]. Shared by the
+  // sliders in the markup and by the shareable-link validation.
+  const limits = {
+    baseSize: [200, 500, 10],
+    mountainHeight: [50, 220, 2],
+    facetCount: [6, 70, 1],
+    randomSeed: [1, 9999, 1],
+    roughness: [0, 0.8, 0.05],
+    shellThickness: [10, 30, 1],
+    secondarySummits: [0, 3, 1],
+    summitSeparation: [45, 110, 5],
+  };
+  const defaultSettings = {
     baseSize: 300,
     mountainHeight: 108,
     facetCount: 30,
@@ -26,7 +38,36 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     summitSeparation: 72,
     printerBed: 220,
   };
-  const defaultSettings = { ...settings };
+  // Every model setting is always written to the query string, so a shared
+  // link reproduces the exact model even if the defaults change later on.
+  // (The printer bed is a personal preference and stays out of the link.)
+  const shareParams = { s: 'baseSize', h: 'mountainHeight', f: 'facetCount', v: 'randomSeed', r: 'roughness', w: 'shellThickness', p: 'secondarySummits', d: 'summitSeparation' };
+
+  function clampToStep(value, [min, max, step]) {
+    return Math.min(max, Math.max(min, min + Math.round((value - min) / step) * step));
+  }
+
+  // Unknown, missing or out-of-range parameters fall back to the defaults,
+  // so a hand-edited link can never break the page.
+  function settingsFromUrl() {
+    const query = new URLSearchParams(window.location.search);
+    const parsed = {};
+    Object.entries(shareParams).forEach(([key, name]) => {
+      const raw = query.get(key);
+      if (raw === null || raw.trim() === '' || !Number.isFinite(Number(raw))) return;
+      parsed[name] = clampToStep(Number(raw), limits[name]);
+    });
+    if ('roughness' in parsed) parsed.roughness = Math.round(parsed.roughness * 100) / 100;
+    return parsed;
+  }
+
+  function shareUrl() {
+    const query = new URLSearchParams();
+    Object.entries(shareParams).forEach(([key, name]) => query.set(key, name === 'roughness' ? settings[name].toFixed(2) : String(settings[name])));
+    return `${window.location.origin}${window.location.pathname}?${query}`;
+  }
+
+  let settings = { ...defaultSettings, ...settingsFromUrl() };
   // Real footprint of the built model in mm (the terrain is elliptical, so
   // baseSize refers to its longest side).
   let footprint = { x: 0, y: 0 };
@@ -635,11 +676,43 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     model = new THREE.Group();
     scene.add(model);
     makeTerrain();
+    syncShareUrl();
+  }
+
+  let shareTimer;
+  // Keep the address bar in step with the model. Debounced because browsers
+  // limit history calls; replaceState keeps the browser history clean. An
+  // imported JSON model cannot travel in a link, so the query is cleared
+  // instead of leaving a misleading one behind.
+  function syncShareUrl() {
+    clearTimeout(shareTimer);
+    shareTimer = setTimeout(() => {
+      try {
+        window.history.replaceState(null, '', importedTop ? window.location.pathname : shareUrl());
+      } catch {
+        // Sharing still works through Copy link, which builds the URL directly.
+      }
+    }, 300);
+  }
+
+  let linkCopied = false;
+  let copiedTimer;
+  async function copyLink() {
+    const url = shareUrl();
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // The clipboard needs a secure context (HTTPS); fall back to a prompt.
+      window.prompt('Copy this link:', url);
+      return;
+    }
+    linkCopied = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { linkCopied = false; }, 1800);
   }
 
   function shuffleSeed() {
-    seedHistory = [...seedHistory, settings.randomSeed];
-    settings = { ...settings, randomSeed: 1 + Math.floor(Math.random() * 9999) };
+    settings = { ...settings, randomSeed: Math.round(limits.randomSeed[0] + Math.random() * (limits.randomSeed[1] - limits.randomSeed[0] + 1)) };
     rebuild();
   }
 
@@ -710,6 +783,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     animate();
     return () => {
       cancelAnimationFrame(animationFrame);
+      clearTimeout(shareTimer);
+      clearTimeout(copiedTimer);
       window.removeEventListener('resize', resize);
       renderer.dispose();
     };
@@ -743,12 +818,14 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
       <div class="control-group">
         <div class="section-title">Shape</div>
-        <label>Footprint <strong>{Math.round(footprint.x)} × {Math.round(footprint.y)} mm</strong><input type="range" min="200" max="500" step="10" bind:value={settings.baseSize} on:input={rebuild} /></label>
-        <label>Height <strong>{settings.mountainHeight} mm</strong><input type="range" min="50" max="220" step="2" bind:value={settings.mountainHeight} on:input={rebuild} /></label>
-        <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min="6" max="70" step="1" bind:value={settings.facetCount} on:input={rebuild} /></label>
-        <label>Terrain variation <strong>{Math.round(settings.roughness * 100)}%</strong><input type="range" min="0" max="0.8" step="0.05" bind:value={settings.roughness} on:input={rebuild} /></label>
+        <label>Footprint <strong>{Math.round(footprint.x)} × {Math.round(footprint.y)} mm</strong><input type="range" min={limits.baseSize[0]} max={limits.baseSize[1]} step={limits.baseSize[2]} bind:value={settings.baseSize} on:input={rebuild} /></label>
+        <label>Height <strong>{settings.mountainHeight} mm</strong><input type="range" min={limits.mountainHeight[0]} max={limits.mountainHeight[1]} step={limits.mountainHeight[2]} bind:value={settings.mountainHeight} on:input={rebuild} /></label>
+        <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min={limits.facetCount[0]} max={limits.facetCount[1]} step={limits.facetCount[2]} bind:value={settings.facetCount} on:input={rebuild} /></label>
+        <label>Terrain variation <strong>{Math.round(settings.roughness * 100)}%</strong><input type="range" min={limits.roughness[0]} max={limits.roughness[1]} step={limits.roughness[2]} bind:value={settings.roughness} on:input={rebuild} /></label>
         <div class="seed-row"><button class="ghost" on:click={previousVariant} disabled={seedHistory.length === 0}>← Back</button><span>Variant <b>#{settings.randomSeed}</b></span><button class="ghost" on:click={shuffleSeed}>New variant</button></div>
-        <label>Shell thickness <strong>{settings.shellThickness} mm</strong><input type="range" min="10" max="30" step="1" bind:value={settings.shellThickness} on:input={rebuild} /></label>
+        <button class="ghost share" on:click={copyLink} disabled={!!importedTop}>{linkCopied ? 'Link copied' : 'Copy link to this model'}</button>
+        {#if importedTop}<p class="hint">An imported model can't travel in a link. Share it with Export JSON instead.</p>{/if}
+        <label>Shell thickness <strong>{settings.shellThickness} mm</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} /></label>
       </div>
 
       <div class="print-card">
@@ -761,8 +838,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
       <details class="advanced">
         <summary>Advanced shape</summary>
-        <label>Extra peaks <strong>{settings.secondarySummits}</strong><input type="range" min="0" max="3" step="1" bind:value={settings.secondarySummits} on:input={rebuild} /></label>
-        <label>Peak separation <strong>{settings.summitSeparation} mm</strong><input type="range" min="45" max="110" step="5" bind:value={settings.summitSeparation} on:input={rebuild} /></label>
+        <label>Extra peaks <strong>{settings.secondarySummits}</strong><input type="range" min={limits.secondarySummits[0]} max={limits.secondarySummits[1]} step={limits.secondarySummits[2]} bind:value={settings.secondarySummits} on:input={rebuild} /></label>
+        <label>Peak separation <strong>{settings.summitSeparation} mm</strong><input type="range" min={limits.summitSeparation[0]} max={limits.summitSeparation[1]} step={limits.summitSeparation[2]} bind:value={settings.summitSeparation} on:input={rebuild} /></label>
       </details>
 
       <details class="advanced">

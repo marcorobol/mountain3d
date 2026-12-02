@@ -30,6 +30,7 @@ input[type='range'] { display: block; width: 100%; margin-top: 11px; accent-colo
 .hint { color: #71847c; font-size: 11px; line-height: 1.5; }
 .seed-row { display: flex; align-items: center; justify-content: space-between; margin: 15px 0; color: #c5d0ca; font-size: 12px; }
 .seed-row b { margin-left: 4px; color: #f2b175; font: 400 11px 'DM Mono', monospace; }
+button.share { display: block; width: 100%; margin: 12px 0 0; }
 button.ghost { padding: 6px 10px; border: 1px solid #3c504e; color: #a9bbb3; background: transparent; font-size: 11px; cursor: pointer; }
 button.ghost:hover:not(:disabled) { border-color: #e99a61; color: #f1b079; }
 button.ghost:disabled { opacity: .35; cursor: default; }

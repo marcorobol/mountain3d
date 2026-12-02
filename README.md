@@ -23,6 +23,16 @@ Open the app and shape the mountain in the panel on the left; the 3D view always
 
 Set **Printer bed** to your printer; the app tells you whether the model **fits one piece** or needs a **split**. **Export printable STL** downloads the closed hollow shell in millimetres, with no labels or preview geometry.
 
+### Share
+
+The address bar always carries every model setting, for example:
+
+```text
+https://marcorobol.github.io/mountain3d/?s=300&h=108&f=30&v=17&r=0.35&w=10&p=1&d=72
+```
+
+Copy the URL straight from the browser or press **Copy link to this model**. Opening the link rebuilds exactly that model, even if the defaults change later. Unknown values are ignored and out-of-range ones are clamped to the sliders, so an edited link can't break the page. The printer bed is a personal preference and stays out of the link. Models imported from JSON can't travel in a link; share those with **Export JSON for Blender**.
+
 ### Advanced shape and Import / export
 
 - **Advanced shape**: **Extra peaks** (0–3) adds secondary summits; **Peak separation** (45–110 mm) controls how far apart they must be.
