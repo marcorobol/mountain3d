@@ -90,107 +90,262 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     return triangles.filter(([a, b, c]) => a < points.length && b < points.length && c < points.length);
   }
 
-  function boundaryEdgesFromFaces(indices) {
-    const counts = new Map();
-    for (let i = 0; i < indices.length; i += 3) {
-      const face = [indices[i], indices[i + 1], indices[i + 2]];
-      [[face[0], face[1]], [face[1], face[2]], [face[2], face[0]]].forEach(([a, b]) => {
-        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-        counts.set(key, counts.has(key) ? null : [a, b]);
-      });
-    }
-    return [...counts.values()].filter(Boolean);
+  function convexHull(pts) {
+    // Andrew's monotone chain. Returns indices into pts in CCW order.
+    const order = pts.map((_, i) => i).sort((i, j) => pts[i].x - pts[j].x || pts[i].y - pts[j].y);
+    const cross = (o, a, b) => (pts[a].x - pts[o].x) * (pts[b].y - pts[o].y) - (pts[a].y - pts[o].y) * (pts[b].x - pts[o].x);
+    const lower = [], upper = [];
+    for (const i of order) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], i) <= 0) lower.pop(); lower.push(i); }
+    for (let k = order.length - 1; k >= 0; k -= 1) { const i = order[k]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], i) <= 0) upper.pop(); upper.push(i); }
+    lower.pop(); upper.pop();
+    return lower.concat(upper);
   }
 
-  function insetGroundBoundary(outerPositions, boundaryEdges, thickness) {
-    const count = outerPositions.length / 3;
-    const inner = [];
-    for (let i = 0; i < count; i += 1) {
-      inner.push(outerPositions[i * 3], outerPositions[i * 3 + 1], Math.max(0, outerPositions[i * 3 + 2] - thickness));
+  function pointInPolygon(x, y, poly, margin = 0) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
     }
-    // Build closed boundary loops from edges. Only loops lying on Z=0 are
-    // offset; this gives the model a real, level ground rim around the cavity.
-    const adjacency = new Map();
-    boundaryEdges.forEach(([a, b]) => {
-      if (outerPositions[a * 3 + 2] > 0.01 || outerPositions[b * 3 + 2] > 0.01) return;
-      adjacency.set(a, [...(adjacency.get(a) ?? []), b]);
-      adjacency.set(b, [...(adjacency.get(b) ?? []), a]);
+    if (!inside || margin <= 0) return inside;
+    return poly.every(([ax, ay], i) => {
+      const [bx, by] = poly[(i + 1) % poly.length];
+      const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1)));
+      return Math.hypot(x - (ax + t * (bx - ax)), y - (ay + t * (by - ay))) >= margin;
     });
-    const seen = new Set();
-    adjacency.forEach((neighbors, start) => {
-      if (seen.has(start) || neighbors.length !== 2) return;
-      const loop = [start];
-      let previous = -1;
-      let current = start;
-      while (true) {
-        seen.add(current);
-        const next = (adjacency.get(current) ?? []).find((value) => value !== previous);
-        if (next === undefined || next === start) break;
-        loop.push(next);
-        previous = current;
-        current = next;
-        if (loop.length > count) return;
-      }
-      if (loop.length < 3) return;
-      let area = 0;
-      loop.forEach((index, i) => {
-        const next = loop[(i + 1) % loop.length];
-        area += outerPositions[index * 3] * outerPositions[next * 3 + 1] - outerPositions[next * 3] * outerPositions[index * 3 + 1];
-      });
-      const direction = area >= 0 ? 1 : -1;
-      loop.forEach((index, i) => {
-        const previousIndex = loop[(i - 1 + loop.length) % loop.length];
-        const nextIndex = loop[(i + 1) % loop.length];
-        const px = outerPositions[previousIndex * 3], py = outerPositions[previousIndex * 3 + 1];
-        const x = outerPositions[index * 3], y = outerPositions[index * 3 + 1];
-        const nx = outerPositions[nextIndex * 3], ny = outerPositions[nextIndex * 3 + 1];
-        const ax = x - px, ay = y - py, bx = nx - x, by = ny - y;
-        const al = Math.hypot(ax, ay) || 1, bl = Math.hypot(bx, by) || 1;
-        // For a CCW boundary, the interior lies to the left of each edge.
-        let ix = direction * (-ay / al - by / bl);
-        let iy = direction * (ax / al + bx / bl);
-        const length = Math.hypot(ix, iy) || 1;
-        ix = (ix / length) * thickness;
-        iy = (iy / length) * thickness;
-        inner[index * 3] = x + ix;
-        inner[index * 3 + 1] = y + iy;
-        inner[index * 3 + 2] = 0;
-      });
-    });
-    return inner;
   }
 
-  function makeBooleanHollowGeometry(topPositions, topFaces, wallThickness) {
+  // Re-wind a heightfield so every face points up; drop zero-area faces.
+  function orientFaces(topPositions, topFaces) {
+    const faces = [];
+    for (let t = 0; t < topFaces.length; t += 3) {
+      const tri = [topFaces[t], topFaces[t + 1], topFaces[t + 2]];
+      const [A, B, C] = tri.map((i) => [topPositions[i * 3], topPositions[i * 3 + 1]]);
+      const area = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
+      if (Math.abs(area) < 1e-6) continue;
+      faces.push(area > 0 ? tri : [tri[0], tri[2], tri[1]]);
+    }
+    return faces;
+  }
+
+  // Closed solid with a flat bottom. Fallback when no clean shell can be built.
+  function makeSolidGeometry(topPositions, topFaces) {
     const count = topPositions.length / 3;
-    const boundaryEdges = boundaryEdgesFromFaces(topFaces);
-    // Calculate normal directions from the external faceted terrain. Moving
-    // inner vertices along these normals creates matching, parallel facets.
-    const topGeometry = new THREE.BufferGeometry();
-    topGeometry.setAttribute('position', new THREE.Float32BufferAttribute(topPositions, 3));
-    topGeometry.setIndex(topFaces);
-    topGeometry.computeVertexNormals();
-    const normals = topGeometry.getAttribute('normal');
-    const rimPositions = insetGroundBoundary(topPositions, boundaryEdges, wallThickness);
-    const boundaryVertices = new Set(boundaryEdges.flat());
-    const innerPositions = [];
-    for (let i = 0; i < count; i += 1) {
-      const x = topPositions[i * 3], y = topPositions[i * 3 + 1], z = topPositions[i * 3 + 2];
-      if (boundaryVertices.has(i) && z <= 0.01) {
-        innerPositions.push(rimPositions[i * 3], rimPositions[i * 3 + 1], 0);
-        continue;
-      }
-      let nx = normals.getX(i), ny = normals.getY(i), nz = normals.getZ(i);
-      if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
-      innerPositions.push(x - nx * wallThickness, y - ny * wallThickness, Math.max(0, z - nz * wallThickness));
-    }
-    const positions = topPositions.concat(innerPositions);
-    const indices = topFaces.slice();
-    for (let i = 0; i < topFaces.length; i += 3) indices.push(topFaces[i + 2] + count, topFaces[i + 1] + count, topFaces[i] + count);
-    boundaryEdges.forEach(([a, b]) => indices.push(a, b, b + count, a + count));
+    const faces = orientFaces(topPositions, topFaces);
+    const positions = topPositions.slice(0, count * 3);
+    for (let i = 0; i < count; i += 1) positions.push(topPositions[i * 3], topPositions[i * 3 + 1], 0);
+    const edgeCount = new Map();
+    faces.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => { const k = u < v ? `${u}:${v}` : `${v}:${u}`; edgeCount.set(k, (edgeCount.get(k) ?? 0) + 1); }));
+    const directed = new Map();
+    faces.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => { const k = u < v ? `${u}:${v}` : `${v}:${u}`; if (!directed.has(k)) directed.set(k, [u, v]); }));
+    const tris = faces.slice();
+    faces.forEach(([a, b, c]) => tris.push([c + count, b + count, a + count]));
+    [...edgeCount.entries()].filter(([, n]) => n === 1).forEach(([k]) => { const [a, b] = directed.get(k); tris.push([a, b + count, a + count], [a, b, b + count]); });
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setIndex(indices);
+    geometry.setIndex(tris.flat());
     geometry.computeVertexNormals();
+    geometry.userData.outerFaces = faces;
+    return geometry;
+  }
+
+  // Build a printable hollow shell from the outer terrain mesh.
+  //
+  // Every piece is a piece of a heightfield over XY, so nothing can fold or
+  // self-intersect, and the ceiling is provably below the outer surface:
+  //   * outer facets   : unchanged, re-wound consistently upward
+  //   * inner ceiling  : the SAME triangles lowered vertically by
+  //                      wallThickness / cos(slope)  (~true normal thickness),
+  //                      clipped to the inside of the mitre-inset polygon B'
+  //   * ground rim     : flat trapezoids between the ground boundary B and B',
+  //                      split at the clip crossings so the mesh is watertight
+  // Ground vertices are shared by both skins, so the result is a closed solid.
+
+  function makeShellGeometry(topPositions, topFaces, wallThickness) {
+    const count = topPositions.length / 3;
+    const P = (i) => [topPositions[i * 3], topPositions[i * 3 + 1], topPositions[i * 3 + 2]];
+    const area2 = (A, B, C) => (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
+    let faces = orientFaces(topPositions, topFaces);
+
+    // 1. Boundary = mesh topology (edges used by exactly one face), never
+    //    vertex height: interior vertices may legitimately sit at Z=0.
+    const boundaryOf = (fs) => {
+      const edgeCount = new Map(), directed = new Map();
+      fs.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => {
+        const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+        edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+        if (!directed.has(key)) directed.set(key, [u, v]);
+      }));
+      return [...edgeCount.entries()].filter(([, n]) => n === 1).map(([key]) => directed.get(key));
+    };
+    let boundary = boundaryOf(faces);
+    let boundaryVerts = new Set(boundary.flat());
+    // Flat ears made of three boundary vertices carry no thickness; remove
+    // them (their chord simply becomes the new boundary edge).
+    const kept = faces.filter((tri) => !tri.every((v) => boundaryVerts.has(v)));
+    if (kept.length !== faces.length) {
+      faces = kept;
+      boundary = boundaryOf(faces);
+      boundaryVerts = new Set(boundary.flat());
+    }
+    const next = new Map(boundary);
+    const loop = [];
+    let cursor = boundary[0]?.[0];
+    while (cursor !== undefined && loop.length <= boundary.length) {
+      loop.push(cursor);
+      cursor = next.get(cursor);
+      if (cursor === loop[0]) break;
+    }
+    if (loop.length !== boundary.length || loop.length < 3 || !loop.every((v) => P(v)[2] <= 1e-6)) {
+      throw new Error('Mountain shell needs a single, level ground boundary.');
+    }
+    // The mitre construction below requires a convex ground loop.
+    for (let i = 0; i < loop.length; i += 1) {
+      const a = P(loop[i]), b = P(loop[(i + 1) % loop.length]), c = P(loop[(i + 2) % loop.length]);
+      if (area2(a, b, c) <= 1e-9) throw new Error('Mountain shell needs a convex ground boundary.');
+    }
+
+    // 2. Mitre-inset the ground loop by exactly wallThickness -> polygon B'.
+    const n = loop.length;
+    const inner = loop.map((v, i) => {
+      const p0 = P(loop[(i - 1 + n) % n]), p1 = P(v), p2 = P(loop[(i + 1) % n]);
+      const e1 = [p1[0] - p0[0], p1[1] - p0[1]], e2 = [p2[0] - p1[0], p2[1] - p1[1]];
+      const l1 = Math.hypot(e1[0], e1[1]) || 1, l2 = Math.hypot(e2[0], e2[1]) || 1;
+      const n1 = [-e1[1] / l1, e1[0] / l1], n2 = [-e2[1] / l2, e2[0] / l2]; // left of travel = interior
+      const denom = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+      const [ox, oy] = denom < 0.25
+        ? [n1[0] * wallThickness, n1[1] * wallThickness]
+        : [(n1[0] + n2[0]) * wallThickness / denom, (n1[1] + n2[1]) * wallThickness / denom];
+      return [p1[0] + ox, p1[1] + oy];
+    });
+
+    // 3. Vertical ceiling offset that keeps ~wallThickness of normal material.
+    const topGeometry = new THREE.BufferGeometry();
+    topGeometry.setAttribute('position', new THREE.Float32BufferAttribute(topPositions, 3));
+    topGeometry.setIndex(faces.flat());
+    topGeometry.computeVertexNormals();
+    const normals = topGeometry.getAttribute('normal');
+    const ceilingZ = (i) => {
+      if (boundaryVerts.has(i)) return 0;
+      const nz = Math.max(0.3, Math.abs(normals.getZ(i)));
+      return Math.max(0, P(i)[2] - wallThickness / nz);
+    };
+
+    // 4. Vertices: outer skin, inner skin (boundary vertices are shared), then
+    //    rim-boundary vertices (mitre corners and clip crossings).
+    const positions = topPositions.slice(0, count * 3);
+    for (let i = 0; i < count; i += 1) positions.push(P(i)[0], P(i)[1], ceilingZ(i));
+    const slot = (i) => (boundaryVerts.has(i) ? i : i + count);
+    const tris = [];
+    const pushFace = (ids, facing) => {
+      const A = [positions[ids[0] * 3], positions[ids[0] * 3 + 1]];
+      const B = [positions[ids[1] * 3], positions[ids[1] * 3 + 1]];
+      const C = [positions[ids[2] * 3], positions[ids[2] * 3 + 1]];
+      const area = area2(A, B, C);
+      if (Math.abs(area) < 1e-9) return;
+      tris.push((area > 0 ? 1 : -1) === facing ? ids : [ids[0], ids[2], ids[1]]);
+    };
+    faces.forEach((tri) => pushFace(tri, 1));
+
+    // Every vertex on the rim's inner boundary B' comes from ONE registry keyed
+    // by position, so a mitre corner and a clip crossing that lands on it are
+    // the same vertex everywhere (otherwise seams open up or faces duplicate).
+    const boundaryIndex = new Map();
+    const boundaryVertex = (x, y) => {
+      let cx = x, cy = y;
+      for (const [mx, my] of inner) {
+        if (Math.hypot(mx - x, my - y) < 0.01) { cx = mx; cy = my; break; }
+      }
+      const key = `${Math.round(cx * 1e4)}:${Math.round(cy * 1e4)}`;
+      if (!boundaryIndex.has(key)) {
+        positions.push(cx, cy, 0);
+        boundaryIndex.set(key, positions.length / 3 - 1);
+      }
+      return { idx: boundaryIndex.get(key), x: cx, y: cy };
+    };
+    const insetIndex = inner.map(([x, y]) => boundaryVertex(x, y).idx);
+    const cornerSet = new Set(insetIndex);
+    const edgeCrossings = inner.map(() => []);
+    const crossing = (x, y, edge) => {
+      const v = boundaryVertex(x, y);
+      // Corners are the ends of the rim strips already; never split there.
+      if (!cornerSet.has(v.idx) && !edgeCrossings[edge].some((c) => c.idx === v.idx)) {
+        const [ax, ay] = inner[edge], [bx, by] = inner[(edge + 1) % n];
+        const t = ((v.x - ax) * (bx - ax) + (v.y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1);
+        edgeCrossings[edge].push({ idx: v.idx, t });
+      }
+      return v.idx;
+    };
+
+    // 5. Ceiling: clip each lowered triangle to the inside of B' (Sutherland-
+    //    Hodgman; both inputs are convex so the result is a convex polygon).
+    faces.forEach((tri) => {
+      let poly = tri.map((v) => ({ x: P(v)[0], y: P(v)[1], idx: slot(v), line: -1 }));
+      for (let i = 0; i < n && poly.length; i += 1) {
+        const [ax, ay] = inner[i], [bx, by] = inner[(i + 1) % n];
+        const side = (p) => (bx - ax) * (p.y - ay) - (by - ay) * (p.x - ax);
+        const input = poly;
+        poly = [];
+        for (let j = 0; j < input.length; j += 1) {
+          const cur = input[j], prev = input[(j - 1 + input.length) % input.length];
+          const sc = side(cur), sp = side(prev);
+          const cut = () => {
+            const t = sp / (sp - sc);
+            return { x: prev.x + (cur.x - prev.x) * t, y: prev.y + (cur.y - prev.y) * t, idx: -1, line: i };
+          };
+          if (sc >= 0) {
+            if (sp < 0) poly.push(cut());
+            poly.push(cur);
+          } else if (sp >= 0) {
+            poly.push(cut());
+          }
+        }
+      }
+      // Drop collinear spike vertices (e.g. a corner that Sutherland-Hodgman
+      // emits where a triangle edge passes just beside it). They carry no area
+      // and would otherwise make fan triangles degenerate.
+      let removed = true;
+      while (removed && poly.length > 3) {
+        removed = false;
+        for (let k = 0; k < poly.length; k += 1) {
+          const A = poly[(k - 1 + poly.length) % poly.length], B = poly[k], C = poly[(k + 1) % poly.length];
+          const abx = B.x - A.x, aby = B.y - A.y, bcx = C.x - B.x, bcy = C.y - B.y;
+          const cross = abx * bcy - aby * bcx;
+          const len = Math.hypot(abx, aby) * Math.hypot(bcx, bcy) || 1;
+          if (Math.abs(cross) / len < 1e-9) { poly.splice(k, 1); removed = true; break; }
+        }
+      }
+      let area = 0;
+      for (let k = 0; k < poly.length; k += 1) {
+        const q = poly[(k + 1) % poly.length];
+        area += poly[k].x * q.y - q.x * poly[k].y;
+      }
+      if (poly.length < 3 || Math.abs(area) < 1e-9) return;
+      // Only now register the crossings that actually survived the clip.
+      poly = poly.map((p) => (p.idx >= 0 ? p : { ...p, idx: crossing(p.x, p.y, p.line) }));
+      // Fan from the vertex with the sharpest turn: never collinear, so no
+      // degenerate fan triangles can be produced.
+      let start = 0, best = -1;
+      for (let k = 0; k < poly.length; k += 1) {
+        const A = poly[(k - 1 + poly.length) % poly.length], B = poly[k], C = poly[(k + 1) % poly.length];
+        const c = Math.abs((B.x - A.x) * (C.y - B.y) - (B.y - A.y) * (C.x - B.x));
+        if (c > best) { best = c; start = k; }
+      }
+      for (let k = 1; k + 1 < poly.length; k += 1) pushFace([poly[start].idx, poly[(start + k) % poly.length].idx, poly[(start + k + 1) % poly.length].idx], -1);
+    });
+
+    // 6. Ground rim: one flat trapezoid per boundary edge, inner edge split
+    //    at the crossings recorded above so it matches the ceiling exactly.
+    for (let i = 0; i < n; i += 1) {
+      const poly = [loop[i], loop[(i + 1) % n], insetIndex[(i + 1) % n], ...edgeCrossings[i].sort((a, b) => b.t - a.t).map((c) => c.idx), insetIndex[i]];
+      for (let k = 1; k + 1 < poly.length; k += 1) pushFace([poly[0], poly[k], poly[k + 1]], -1);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(tris.flat());
+    geometry.computeVertexNormals();
+    geometry.userData.outerFaces = faces;
     return geometry;
   }
 
@@ -257,44 +412,56 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     const boundaryCount = Math.max(5, Math.min(9, Math.ceil(settings.facetCount / 3)));
     const pointCount = Math.max(boundaryCount + 2, Math.ceil((settings.facetCount + 2 + boundaryCount) / 2));
     const points = [];
+    // Ground boundary: candidates on an ellipse, reduced to their convex hull
+    // so the margin is a clean convex polygon and every other point lies
+    // strictly inside it. This is what makes a level, closed rim possible.
+    const candidates = [];
     for (let i = 0; i < boundaryCount; i += 1) {
       const angle = (i / boundaryCount) * Math.PI * 2;
       const radius = 0.94 + (random() - 0.5) * 0.08;
-      points.push({ x: Math.cos(angle) * 122 * radius, y: Math.sin(angle) * 108 * radius, ground: true });
+      candidates.push({ x: Math.cos(angle) * 122 * radius, y: Math.sin(angle) * 108 * radius });
     }
-    const secondarySummits = generateSecondarySummits(random);
+    const hull = convexHull(candidates);
+    hull.forEach((i) => points.push({ ...candidates[i], ground: true }));
+    const polygon = hull.map((i) => [candidates[i].x, candidates[i].y]);
+    const fits = (p, margin = 4) => pointInPolygon(p.x, p.y, polygon, margin);
+    const ensureInside = (p) => { let s = 1; while (!fits({ x: p.x * s, y: p.y * s }) && s > 0.3) s *= 0.92; p.x *= s; p.y *= s; return p; };
+    const secondarySummits = generateSecondarySummits(random).map(ensureInside);
     const landmarkPool = [[-38, 48], [28, 4], [-62, 15], [-72, -52], [4, -58]];
     const permittedLandmarks = Math.max(2, pointCount - boundaryCount);
     const landmarks = [...landmarkPool.slice(0, permittedLandmarks), ...secondarySummits.map(({ x, y }) => [x, y])].slice(0, permittedLandmarks);
-    landmarks.forEach(([x, y]) => points.push({ x, y }));
+    landmarks.forEach(([x, y]) => points.push(ensureInside({ x, y })));
     while (points.length < pointCount + boundaryCount) {
       const x = (random() * 2 - 1) * 112;
       const y = (random() * 2 - 1) * 98;
-      if ((x / 122) ** 2 + (y / 108) ** 2 < 0.82) points.push({ x, y });
+      if (fits({ x, y })) points.push({ x, y });
     }
     const triangles = triangulate(points);
     const positions = [];
     const colorsArray = [];
     const indices = [];
-    const facetTriangles = [];
     points.forEach((point) => {
       const minorPeakHeight = secondarySummits.reduce((total, summit) => total + 0.48 * settings.mountainHeight * Math.exp(-(((point.x - summit.x) / 31) ** 2 + ((point.y - summit.y) / 28) ** 2)), 0);
       const h = point.ground ? 0 : (terrainHeight(point.x, point.y, settings.mountainHeight) + minorPeakHeight) * (1 + settings.roughness * (random() - 0.5));
       // Every margin vertex is exactly Z=0, independent of random variation.
-      positions.push(point.x, point.y, point.ground ? 0 : settings.baseThickness + Math.max(0, h));
+      // Interior vertices keep a small minimum height so no facet can become a
+      // zero-thickness sheet where the terrain meets the ground.
+      positions.push(point.x, point.y, point.ground ? 0 : settings.baseThickness + Math.max(1.5, h));
       const t = Math.min(1, h / settings.mountainHeight);
       colorsArray.push(colors.terrain.r * (1 - t) + colors.terrainHigh.r * t, colors.terrain.g * (1 - t) + colors.terrainHigh.g * t, colors.terrain.b * (1 - t) + colors.terrainHigh.b * t);
     });
-    triangles.forEach(([a, b, c]) => {
-      const centroidX = (points[a].x + points[b].x + points[c].x) / 3;
-      const centroidY = (points[a].y + points[b].y + points[c].y) / 3;
-      const inside = (centroidX / 125) ** 2 + (centroidY / 110) ** 2 < 1.02;
-      if (inside && positions[a * 3 + 2] + positions[b * 3 + 2] + positions[c * 3 + 2] > settings.baseThickness * 3 + 2) {
-        indices.push(a, b, c);
-        facetTriangles.push([a, b, c]);
-      }
-    });
-    const geometry = makeBooleanHollowGeometry(positions, indices, settings.shellThickness);
+    // Delaunay covers exactly the convex hull, so every triangle belongs.
+    // (The former centroid / z-sum filters created elevated boundary vertices
+    // and broke the rim.)
+    triangles.forEach(([a, b, c]) => indices.push(a, b, c));
+    let geometry;
+    try {
+      geometry = makeShellGeometry(positions, indices, settings.shellThickness);
+    } catch (error) {
+      console.warn('Mountain shell fallback to solid:', error.message);
+      geometry = makeSolidGeometry(positions, indices);
+    }
+    const facetTriangles = geometry.userData.outerFaces;
     geometry.computeBoundingSphere();
     // Keep an explicit base color as a reliable fallback across WebGL color
     // management settings; the vertex colors still provide subtle elevation
@@ -351,7 +518,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
       facets.push([a, b, c]);
     }
-    const geometry = makeBooleanHollowGeometry(positions, indices, settings.shellThickness);
+    let geometry;
+    try {
+      geometry = makeShellGeometry(positions, indices, settings.shellThickness);
+    } catch (error) {
+      console.warn('Imported mountain shell fallback to solid:', error.message);
+      geometry = makeSolidGeometry(positions, indices);
+    }
     geometry.computeBoundingSphere();
     const terrain = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#b7d0bc', flatShading: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
     terrain.name = 'Imported mountain terrain';
