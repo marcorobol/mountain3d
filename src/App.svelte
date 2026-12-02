@@ -17,9 +17,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   let fileInput;
   let settings = {
     baseSize: 300,
-    baseThickness: 0,
     mountainHeight: 108,
-    sliceThickness: 6,
     facetCount: 30,
     randomSeed: 17,
     roughness: 0.35,
@@ -27,18 +25,20 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     secondarySummits: 1,
     summitSeparation: 72,
     printerBed: 220,
-    showSlices: false,
-    showTerrain: true,
   };
+  const defaultSettings = { ...settings };
+  // Real footprint of the built model in mm (the terrain is elliptical, so
+  // baseSize refers to its longest side).
+  let footprint = { x: 0, y: 0 };
+  // Seeds of the variants left behind by "New variant", newest last.
+  let seedHistory = [];
 
   const colors = {
     terrain: new THREE.Color('#a9c8b7'),
     terrainHigh: new THREE.Color('#f0d7a1'),
-    base: new THREE.Color('#243536'),
-    ring: new THREE.Color('#d86f46'),
-    compass: new THREE.Color('#f3b64b'),
-    contour: new THREE.Color('#ec9b67'),
   };
+
+  $: fitsBed = footprint.x <= settings.printerBed && footprint.y <= settings.printerBed;
 
   function terrainHeight(x, y, maxHeight) {
     const footprint = Math.max(0, 1 - (x / 116) ** 2 - (y / 106) ** 2) ** 0.72;
@@ -373,14 +373,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     return summits;
   }
 
-  function addBox(parent, x, y, z, width, depth, height, material, name = '') {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, depth, height), material);
-    mesh.position.set(x, y, z + height / 2);
-    mesh.name = name;
-    parent.add(mesh);
-    return mesh;
-  }
-
   function makeAngleSprite(angle) {
     const canvas = document.createElement('canvas');
     canvas.width = 128;
@@ -404,8 +396,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
   function makeTerrain() {
     if (importedTop) return makeImportedTerrain();
-    const size = settings.baseSize;
-    const half = size / 2;
     const random = seededRandom(settings.randomSeed);
     // The boundary is a level ground line. It uses fewer points for very
     // sparse models, allowing a genuinely low facet count.
@@ -424,6 +414,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     const hull = convexHull(candidates);
     hull.forEach((i) => points.push({ ...candidates[i], ground: true }));
     const polygon = hull.map((i) => [candidates[i].x, candidates[i].y]);
+    // baseSize is the longest side of the footprint: scale the plan view so the
+    // real extent matches it exactly, whatever the random margin jitter.
+    const hullX = hull.map((i) => candidates[i].x), hullY = hull.map((i) => candidates[i].y);
+    const nominalW = Math.max(...hullX) - Math.min(...hullX), nominalH = Math.max(...hullY) - Math.min(...hullY);
+    const scale = settings.baseSize / Math.max(nominalW, nominalH);
+    footprint = { x: nominalW * scale, y: nominalH * scale };
     const fits = (p, margin = 4) => pointInPolygon(p.x, p.y, polygon, margin);
     const ensureInside = (p) => { let s = 1; while (!fits({ x: p.x * s, y: p.y * s }) && s > 0.3) s *= 0.92; p.x *= s; p.y *= s; return p; };
     const secondarySummits = generateSecondarySummits(random).map(ensureInside);
@@ -446,7 +442,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       // Every margin vertex is exactly Z=0, independent of random variation.
       // Interior vertices keep a small minimum height so no facet can become a
       // zero-thickness sheet where the terrain meets the ground.
-      positions.push(point.x, point.y, point.ground ? 0 : settings.baseThickness + Math.max(1.5, h));
+      positions.push(point.x * scale, point.y * scale, point.ground ? 0 : Math.max(1.5, h));
       const t = Math.min(1, h / settings.mountainHeight);
       colorsArray.push(colors.terrain.r * (1 - t) + colors.terrainHigh.r * t, colors.terrain.g * (1 - t) + colors.terrainHigh.g * t, colors.terrain.b * (1 - t) + colors.terrainHigh.b * t);
     });
@@ -513,6 +509,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   function makeImportedTerrain() {
     const positions = importedTop.vertices.slice();
     const indices = importedTop.faces.slice();
+    const xs = [], ys = [];
+    for (let i = 0; i < positions.length; i += 3) { xs.push(positions[i]); ys.push(positions[i + 1]); }
+    footprint = { x: Math.max(...xs) - Math.min(...xs), y: Math.max(...ys) - Math.min(...ys) };
     const facets = [];
     for (let i = 0; i < indices.length; i += 3) {
       const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
@@ -541,7 +540,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       label.position.copy(a.add(b).add(c).multiplyScalar(1 / 3).addScaledVector(normal, 2));
       terrain.add(label);
     });
-    terrain.visible = settings.showTerrain;
     model.add(terrain);
     exportMesh = { format: 'mountain3d-json', version: 2, units: 'mm', settings: { ...settings }, vertices: positions, faces: indices };
     printableStlMesh = geometryForStl(geometry);
@@ -606,6 +604,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
         if (data.vertices.length % 3 || data.faces.length % 3) throw new Error('Malformed mesh data.');
         importedTop = { vertices: data.vertices, faces: data.faces };
         settings = { ...settings, ...(data.settings ?? {}) };
+        seedHistory = [];
         rebuild();
       } catch (error) {
         window.alert(`Import failed: ${error.message}`);
@@ -615,81 +614,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     reader.readAsText(file);
   }
 
-  function makeContours(grid) {
-    const group = new THREE.Group();
-    group.name = 'Stackable contour slices';
-    const size = settings.baseSize;
-    const half = size / 2;
-    const segments = grid.segments;
-    const step = size / segments;
-    const levels = Math.floor(settings.mountainHeight / settings.sliceThickness);
-    for (let layer = 1; layer <= levels; layer += 1) {
-      const level = layer * settings.sliceThickness;
-      const points = [];
-      const pointAt = (x, y, h1, h2) => {
-        const t = (level - h1) / (h2 - h1 || 1);
-        return new THREE.Vector3(x + (x === x ? 0 : 0), y, settings.baseThickness + level + 0.25);
-      };
-      for (let j = 0; j < segments; j += 1) {
-        for (let i = 0; i < segments; i += 1) {
-          const x = -half + i * step;
-          const y = -half + j * step;
-          const h00 = terrainHeight(x, y, settings.mountainHeight);
-          const h10 = terrainHeight(x + step, y, settings.mountainHeight);
-          const h11 = terrainHeight(x + step, y + step, settings.mountainHeight);
-          const h01 = terrainHeight(x, y + step, settings.mountainHeight);
-          const edges = [];
-          const edge = (ax, ay, ah, bx, by, bh) => {
-            if ((ah < level) !== (bh < level)) {
-              const t = (level - ah) / (bh - ah);
-              edges.push(new THREE.Vector3(ax + (bx - ax) * t, ay + (by - ay) * t, settings.baseThickness + level + 0.35));
-            }
-          };
-          edge(x, y, h00, x + step, y, h10);
-          edge(x + step, y, h10, x + step, y + step, h11);
-          edge(x + step, y + step, h11, x, y + step, h01);
-          edge(x, y + step, h01, x, y, h00);
-          if (edges.length === 2) points.push(edges[0], edges[1]);
-          if (edges.length === 4) points.push(edges[0], edges[1], edges[2], edges[3]);
-        }
-      }
-      if (points.length) {
-        const geo = new THREE.BufferGeometry().setFromPoints(points);
-        const line = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: colors.contour, transparent: true, opacity: 0.72 }));
-        line.name = `Contour slice ${layer}`;
-        group.add(line);
-      }
-    }
-    model.add(group);
-    return group;
-  }
-
-  function makeBase() {
-    const size = settings.baseSize;
-    const half = size / 2;
-    const tile = size / 2;
-    const gap = 0.7;
-    const baseMaterial = new THREE.MeshStandardMaterial({ color: colors.base, roughness: 0.75 });
-    const base = new THREE.Group();
-    base.name = 'Base tiles';
-    for (let ix = 0; ix < 2; ix += 1) {
-      for (let iy = 0; iy < 2; iy += 1) {
-        const x = -half + tile / 2 + ix * tile;
-        const y = -half + tile / 2 + iy * tile;
-        addBox(base, x, y, 0, tile - gap, tile - gap, settings.baseThickness, baseMaterial, `Base tile ${ix}-${iy}`);
-      }
-    }
-    model.add(base);
-    const baseEdges = new THREE.Group();
-    base.children.forEach((tile) => {
-      const line = new THREE.LineSegments(new THREE.EdgesGeometry(tile.geometry), new THREE.LineBasicMaterial({ color: '#526963', transparent: true, opacity: 0.65 }));
-      line.position.copy(tile.position);
-      line.rotation.copy(tile.rotation);
-      line.scale.copy(tile.scale);
-      baseEdges.add(line);
-    });
-    base.add(baseEdges);
-  }
 
   function clearModel() {
     while (model.children.length) {
@@ -710,14 +634,25 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     clearModel();
     model = new THREE.Group();
     scene.add(model);
-    const grid = makeTerrain();
-    const contours = makeContours(grid);
-    model.children.find((child) => child.name === 'Mountain terrain').visible = settings.showTerrain;
-    contours.visible = settings.showSlices;
+    makeTerrain();
+  }
+
+  function shuffleSeed() {
+    seedHistory = [...seedHistory, settings.randomSeed];
+    settings = { ...settings, randomSeed: 1 + Math.floor(Math.random() * 9999) };
+    rebuild();
+  }
+
+  function previousVariant() {
+    if (!seedHistory.length) return;
+    settings = { ...settings, randomSeed: seedHistory[seedHistory.length - 1] };
+    seedHistory = seedHistory.slice(0, -1);
+    rebuild();
   }
 
   function reset() {
-    settings = { baseSize: 300, baseThickness: 0, mountainHeight: 108, sliceThickness: 6, facetCount: 30, randomSeed: 17, roughness: 0.35, shellThickness: 10, secondarySummits: 1, summitSeparation: 72, printerBed: 220, showSlices: false, showTerrain: true };
+    settings = { ...defaultSettings };
+    seedHistory = [];
     importedTop = null;
     rebuild();
   }
@@ -793,6 +728,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       <h1>Mountain 3D Studio</h1>
     </div>
     <div class="topbar-spacer"></div>
+    <a class="credit" href="https://github.com/marcorobol" target="_blank" rel="noopener"><span>by</span>Marco Robol</a>
     <div class="status-pill"><span></span> LIVE PREVIEW</div>
   </header>
 
@@ -801,48 +737,47 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       <div class="panel-intro">
         <p class="eyebrow">PARAMETRIC BUILD</p>
         <h2>Shape the terrain</h2>
-        <p>Explore an invented training mountain before sending its slices to Blender and your printer.</p>
+        <p>Design an invented avalanche-training mountain and export it as a printable hollow shell.</p>
       </div>
       <input class="file-input" type="file" accept="application/json,.json" bind:this={fileInput} on:change={importFromJson} />
 
       <div class="control-group">
-        <div class="section-title">Mountain</div>
-        <label>Model footprint <strong>{settings.baseSize} × {settings.baseSize} mm</strong><input type="range" min="200" max="500" step="10" bind:value={settings.baseSize} on:input={rebuild} /></label>
-        <label>Mountain height <strong>{settings.mountainHeight} mm</strong><input type="range" min="50" max="220" step="2" bind:value={settings.mountainHeight} on:input={rebuild} /></label>
-        <label>Target facets <strong>~{settings.facetCount}</strong><input type="range" min="6" max="70" step="1" bind:value={settings.facetCount} on:input={rebuild} /></label>
-        <label>Random seed <strong>{settings.randomSeed}</strong><input type="range" min="1" max="99" step="1" bind:value={settings.randomSeed} on:input={rebuild} /></label>
+        <div class="section-title">Shape</div>
+        <label>Footprint <strong>{Math.round(footprint.x)} × {Math.round(footprint.y)} mm</strong><input type="range" min="200" max="500" step="10" bind:value={settings.baseSize} on:input={rebuild} /></label>
+        <label>Height <strong>{settings.mountainHeight} mm</strong><input type="range" min="50" max="220" step="2" bind:value={settings.mountainHeight} on:input={rebuild} /></label>
+        <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min="6" max="70" step="1" bind:value={settings.facetCount} on:input={rebuild} /></label>
         <label>Terrain variation <strong>{Math.round(settings.roughness * 100)}%</strong><input type="range" min="0" max="0.8" step="0.05" bind:value={settings.roughness} on:input={rebuild} /></label>
+        <div class="seed-row"><button class="ghost" on:click={previousVariant} disabled={seedHistory.length === 0}>← Back</button><span>Variant <b>#{settings.randomSeed}</b></span><button class="ghost" on:click={shuffleSeed}>New variant</button></div>
         <label>Shell thickness <strong>{settings.shellThickness} mm</strong><input type="range" min="10" max="30" step="1" bind:value={settings.shellThickness} on:input={rebuild} /></label>
-        <label>Secondary summits <strong>{settings.secondarySummits}</strong><input type="range" min="0" max="3" step="1" bind:value={settings.secondarySummits} on:input={rebuild} /></label>
-        <label>Summit separation <strong>{settings.summitSeparation} mm</strong><input type="range" min="45" max="110" step="5" bind:value={settings.summitSeparation} on:input={rebuild} /></label>
-        <label>Slice thickness <strong>{settings.sliceThickness} mm</strong><input type="range" min="3" max="15" step="1" bind:value={settings.sliceThickness} on:input={rebuild} /></label>
-      </div>
-
-      <div class="control-group toggles">
-        <div class="section-title">Layers</div>
-        <label class="toggle"><input type="checkbox" bind:checked={settings.showTerrain} on:change={rebuild} /><span></span> Terrain surface</label>
-        <label class="toggle"><input type="checkbox" bind:checked={settings.showSlices} on:change={rebuild} /><span></span> Contour guides</label>
       </div>
 
       <div class="print-card">
-        <div class="section-title">Print planning</div>
-        <label>Printer bed <strong>{settings.printerBed} mm</strong><input type="range" min="160" max="400" step="10" bind:value={settings.printerBed} on:input={rebuild} /></label>
-        <div class="print-stat"><span>Target surface facets</span><b>~{settings.facetCount}</b></div>
-        <div class="print-stat"><span>Model height</span><b>{settings.mountainHeight} mm</b></div>
+        <div class="section-title">Print check</div>
+        <label>Printer bed <strong>{settings.printerBed} × {settings.printerBed} mm</strong><input type="range" min="160" max="400" step="10" bind:value={settings.printerBed} /></label>
+        <strong class="fit-status" class:fits={fitsBed}>{fitsBed ? 'FITS ONE PIECE' : 'SPLIT REQUIRED'}</strong>
       </div>
 
-      <button class="reset" on:click={reset}>Reset to prototype defaults</button>
-      <button class="export" on:click={exportForBlender}>Export JSON for Blender</button>
-      <button class="export" on:click={triggerImport}>Import Mountain JSON</button>
-      <button class="export" on:click={exportPrintableStl}>Export Printable STL</button>
+      <button class="primary" on:click={exportPrintableStl}>Export printable STL</button>
+
+      <details class="advanced">
+        <summary>Advanced shape</summary>
+        <label>Extra peaks <strong>{settings.secondarySummits}</strong><input type="range" min="0" max="3" step="1" bind:value={settings.secondarySummits} on:input={rebuild} /></label>
+        <label>Peak separation <strong>{settings.summitSeparation} mm</strong><input type="range" min="45" max="110" step="5" bind:value={settings.summitSeparation} on:input={rebuild} /></label>
+      </details>
+
+      <details class="advanced">
+        <summary>Import / export</summary>
+        <button class="export" on:click={exportForBlender}>Export Mountain JSON</button>
+        <button class="export" on:click={triggerImport}>Import Mountain JSON</button>
+        <button class="reset" on:click={reset}>Reset to defaults</button>
+      </details>
     </aside>
 
     <section class="viewport-panel">
       <div class="viewport" bind:this={viewport}></div>
       <div class="viewport-hud top-left"><span class="dot orange"></span> INVENTED TERRAIN / PROTOTYPE 01</div>
-      <div class="dimensions"><span>MODEL</span><b>{settings.baseSize} × {settings.baseSize} × {settings.mountainHeight} mm</b><span>BED</span><b>{settings.printerBed} × {settings.printerBed} mm</b><strong class:fits={settings.baseSize <= settings.printerBed}>{settings.baseSize <= settings.printerBed ? 'FITS ONE PIECE' : 'SPLIT REQUIRED'}</strong></div>
+      <div class="dimensions"><span>MODEL</span><b>{Math.round(footprint.x)} × {Math.round(footprint.y)} × {settings.mountainHeight} mm</b><span>BED</span><b>{settings.printerBed} × {settings.printerBed} mm</b><strong class:fits={fitsBed}>{fitsBed ? 'FITS ONE PIECE' : 'SPLIT REQUIRED'}</strong></div>
       <div class="viewport-hud bottom-left">Drag to rotate · Scroll or pinch to zoom</div>
-      <div class="legend"><span class="legend-swatch terrain"></span> terrain <span class="legend-swatch contour"></span> contour guides</div>
     </section>
   </section>
 </main>
