@@ -28,17 +28,28 @@ label { display: block; margin: 15px 0; color: #c5d0ca; font-size: 12px; }
 label strong { float: right; color: #f2b175; font: 400 11px 'DM Mono', monospace; }
 input[type='range'] { display: block; width: 100%; margin-top: 11px; accent-color: #e99a61; cursor: pointer; }
 .hint { color: #71847c; font-size: 11px; line-height: 1.5; }
-.seed-row { display: flex; align-items: center; justify-content: space-between; margin: 15px 0; color: #c5d0ca; font-size: 12px; }
-.seed-row b { margin-left: 4px; color: #f2b175; font: 400 11px 'DM Mono', monospace; }
-button.share { display: block; width: 100%; margin: 12px 0 0; }
+/* Variant bar at the very top of the panel: on mobile the panel sits below the
+   3D view, so this row is the part that stays visible without scrolling. It is
+   a plain in-flow block (no sticky, no negative margins) so it can neither
+   overlap anything nor be cut off. */
+.variant-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 22px; padding-bottom: 12px; border-bottom: 1px solid #253637; color: #c5d0ca; font-size: 12px; }
+.variant-bar b { margin-left: 4px; color: #f2b175; font: 400 11px 'DM Mono', monospace; }
+.switch { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: #c5d0ca; font-size: 12px; cursor: pointer; }
+.switch input { display: none; }
+.switch span { flex: none; width: 31px; height: 17px; position: relative; border-radius: 20px; background: #334544; transition: .2s; }
+.switch span::after { content: ''; position: absolute; top: 3px; left: 3px; width: 11px; height: 11px; border-radius: 50%; background: #87958f; transition: .2s; }
+.switch input:checked + span { background: #bd714d; }
+.switch input:checked + span::after { left: 17px; background: #fff1d2; }
+.switch + .hint { margin: -4px 0 14px; }
+input[type='range']:disabled { opacity: .35; cursor: default; }
+/* Share + export get their own block, clearly separated from the sections above. */
+.actions { margin-top: 30px; }
+button.share { display: block; width: 100%; margin: 0 0 10px; }
+.share + .hint { margin: 0 0 12px; }
 button.ghost { padding: 6px 10px; border: 1px solid #3c504e; color: #a9bbb3; background: transparent; font-size: 11px; cursor: pointer; }
 button.ghost:hover:not(:disabled) { border-color: #e99a61; color: #f1b079; }
 button.ghost:disabled { opacity: .35; cursor: default; }
-.print-card { margin-top: 28px; padding: 17px; border: 1px solid #344747; background: #172424; }
-.print-card label { margin-top: 4px; }
-.fit-status { display: block; margin-top: 14px; color: #e79d65; font-size: 11px; font-weight: 500; letter-spacing: .08em; }
-.fit-status.fits { color: #a5d3a8; }
-button.primary { width: 100%; margin-top: 22px; padding: 14px; border: 1px solid #e99a61; color: #1a1210; background: #e99a61; font-weight: 700; cursor: pointer; }
+button.primary { width: 100%; padding: 14px; border: 1px solid #e99a61; color: #1a1210; background: #e99a61; font-weight: 700; cursor: pointer; }
 button.primary:hover { background: #f0ad6e; border-color: #f0ad6e; }
 details.advanced { margin-top: 20px; padding-top: 14px; border-top: 1px solid #253637; }
 details.advanced summary { display: list-item; cursor: pointer; color: #a4b7ae; font: 500 10px 'DM Mono', monospace; letter-spacing: .13em; text-transform: uppercase; }
@@ -58,8 +69,6 @@ details.advanced label { margin-top: 18px; }
 .dimensions { position: absolute; z-index: 1; top: 52px; left: 28px; display: grid; grid-template-columns: 48px auto; gap: 5px 10px; color: #95a8a1; font: 400 10px 'DM Mono', monospace; pointer-events: none; }
 .dimensions span { color: #687b74; letter-spacing: .08em; }
 .dimensions b { font-weight: 400; color: #c5d4cc; }
-.dimensions strong { grid-column: 1 / -1; margin-top: 4px; color: #e79d65; font-weight: 500; letter-spacing: .08em; }
-.dimensions strong.fits { color: #a5d3a8; }
 .bottom-left { bottom: 23px; left: 28px; color: #627772; }
 .dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; }
 .orange { background: #e9a365; }
@@ -70,5 +79,7 @@ details.advanced label { margin-top: 18px; }
   .topbar { padding: 0 16px; }
   .workspace { display: flex; flex-direction: column-reverse; }
   .controls { border-right: 0; border-top: 1px solid #253637; overflow: visible; }
+  /* Touch-sized targets for the variant buttons. */
+  .variant-bar button.ghost { min-height: 44px; padding: 10px 14px; font-size: 12px; }
   .viewport-panel { min-height: 65vh; }
 }

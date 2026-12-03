@@ -23,7 +23,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     facetCount: [6, 70, 1],
     randomSeed: [1, 9999, 1],
     roughness: [0, 0.8, 0.05],
-    shellThickness: [10, 30, 1],
+    shellThickness: [5, 150, 1],
     secondarySummits: [0, 3, 1],
     summitSeparation: [45, 110, 5],
   };
@@ -36,12 +36,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     shellThickness: 10,
     secondarySummits: 1,
     summitSeparation: 72,
-    printerBed: 220,
+    fullyFilled: false,
   };
   // Every model setting is always written to the query string, so a shared
   // link reproduces the exact model even if the defaults change later on.
   // (The printer bed is a personal preference and stays out of the link.)
-  const shareParams = { s: 'baseSize', h: 'mountainHeight', f: 'facetCount', v: 'randomSeed', r: 'roughness', w: 'shellThickness', p: 'secondarySummits', d: 'summitSeparation' };
+  const shareParams = { s: 'baseSize', h: 'mountainHeight', f: 'facetCount', v: 'randomSeed', r: 'roughness', w: 'shellThickness', p: 'secondarySummits', d: 'summitSeparation', solid: 'fullyFilled' };
 
   function clampToStep(value, [min, max, step]) {
     return Math.min(max, Math.max(min, min + Math.round((value - min) / step) * step));
@@ -54,7 +54,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     const parsed = {};
     Object.entries(shareParams).forEach(([key, name]) => {
       const raw = query.get(key);
-      if (raw === null || raw.trim() === '' || !Number.isFinite(Number(raw))) return;
+      if (raw === null || raw.trim() === '') return;
+      if (name === 'fullyFilled') {
+        const flag = raw.trim().toLowerCase();
+        parsed[name] = flag === '1' || flag === 'true';
+        return;
+      }
+      if (!Number.isFinite(Number(raw))) return;
       parsed[name] = clampToStep(Number(raw), limits[name]);
     });
     if ('roughness' in parsed) parsed.roughness = Math.round(parsed.roughness * 100) / 100;
@@ -63,8 +69,25 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
   function shareUrl() {
     const query = new URLSearchParams();
-    Object.entries(shareParams).forEach(([key, name]) => query.set(key, name === 'roughness' ? settings[name].toFixed(2) : String(settings[name])));
+    Object.entries(shareParams).forEach(([key, name]) => {
+      const value = name === 'roughness' ? settings[name].toFixed(2) : name === 'fullyFilled' ? (settings[name] ? '1' : '0') : String(settings[name]);
+      query.set(key, value);
+    });
     return `${window.location.origin}${window.location.pathname}?${query}`;
+  }
+
+  // Export file names carry the same values as the share link, in the same
+  // order, prefixed with the local date, so a downloaded file always maps back
+  // to the exact model. Only filename-safe characters: "&" and "=" become "_",
+  // and the variation is written as a percent to avoid a second dot.
+  function exportBaseName() {
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const tokens = Object.entries(shareParams).map(([key, name]) => {
+      const value = name === 'roughness' ? String(Math.round(settings[name] * 100)) : name === 'fullyFilled' ? (settings[name] ? '1' : '0') : String(settings[name]);
+      return `${key}${value}`;
+    });
+    return `m3d_${date}_${tokens.join('_')}`;
   }
 
   let settings = { ...defaultSettings, ...settingsFromUrl() };
@@ -73,13 +96,32 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   let footprint = { x: 0, y: 0 };
   // Seeds of the variants left behind by "New variant", newest last.
   let seedHistory = [];
+  // True when the built model has no cavity: "Fully filled" is on, or the
+  // shell thickness has grown past what the model can hold.
+  let solidModel = false;
+
+  // Hollow shell by default; a guaranteed solid when "Fully filled" is on, and
+  // as a fallback whenever no clean shell can be built.
+  function buildPrintGeometry(positions, indices, label) {
+    let geometry;
+    if (settings.fullyFilled) {
+      geometry = makeSolidGeometry(positions, indices);
+    } else {
+      try {
+        geometry = makeShellGeometry(positions, indices, settings.shellThickness);
+      } catch (error) {
+        console.warn(`${label} shell fallback to solid:`, error.message);
+        geometry = makeSolidGeometry(positions, indices);
+      }
+    }
+    solidModel = geometry.userData.filled;
+    return geometry;
+  }
 
   const colors = {
     terrain: new THREE.Color('#a9c8b7'),
     terrainHigh: new THREE.Color('#f0d7a1'),
   };
-
-  $: fitsBed = footprint.x <= settings.printerBed && footprint.y <= settings.printerBed;
 
   function terrainHeight(x, y, maxHeight) {
     const footprint = Math.max(0, 1 - (x / 116) ** 2 - (y / 106) ** 2) ** 0.72;
@@ -169,24 +211,68 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     return faces;
   }
 
-  // Closed solid with a flat bottom. Fallback when no clean shell can be built.
+  // Closed solid with a flat bottom: the outer facets plus a level underside.
+  // Used for "Fully filled" and whenever no clean hollow shell can be built.
   function makeSolidGeometry(topPositions, topFaces) {
     const count = topPositions.length / 3;
+    const P = (i) => [topPositions[i * 3], topPositions[i * 3 + 1], topPositions[i * 3 + 2]];
+    const onGround = (i) => P(i)[2] <= 1e-6;
     const faces = orientFaces(topPositions, topFaces);
-    const positions = topPositions.slice(0, count * 3);
-    for (let i = 0; i < count; i += 1) positions.push(topPositions[i * 3], topPositions[i * 3 + 1], 0);
+    // Boundary = mesh topology (edges used by exactly one face).
     const edgeCount = new Map();
-    faces.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => { const k = u < v ? `${u}:${v}` : `${v}:${u}`; edgeCount.set(k, (edgeCount.get(k) ?? 0) + 1); }));
     const directed = new Map();
-    faces.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => { const k = u < v ? `${u}:${v}` : `${v}:${u}`; if (!directed.has(k)) directed.set(k, [u, v]); }));
-    const tris = faces.slice();
-    faces.forEach(([a, b, c]) => tris.push([c + count, b + count, a + count]));
-    [...edgeCount.entries()].filter(([, n]) => n === 1).forEach(([k]) => { const [a, b] = directed.get(k); tris.push([a, b + count, a + count], [a, b, b + count]); });
+    faces.forEach(([a, b, c]) => [[a, b], [b, c], [c, a]].forEach(([u, v]) => {
+      const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+      edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+      if (!directed.has(key)) directed.set(key, [u, v]);
+    }));
+    const boundary = [...edgeCount.entries()].filter(([, n]) => n === 1).map(([key]) => directed.get(key));
+    const boundaryVerts = new Set(boundary.flat());
+
+    // Outer skin, then a bottom copy at Z=0. Boundary vertices that already
+    // sit on the ground are shared by both skins, so they meet along the same
+    // edge instead of through zero-height walls.
+    const positions = topPositions.slice(0, count * 3);
+    for (let i = 0; i < count; i += 1) positions.push(P(i)[0], P(i)[1], 0);
+    const slot = (i) => (boundaryVerts.has(i) && onGround(i) ? i : i + count);
+    const tris = [];
+    const pushFace = (ids, facing) => {
+      const A = [positions[ids[0] * 3], positions[ids[0] * 3 + 1]];
+      const B = [positions[ids[1] * 3], positions[ids[1] * 3 + 1]];
+      const C = [positions[ids[2] * 3], positions[ids[2] * 3 + 1]];
+      const area = (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
+      if (Math.abs(area) < 1e-9) return;
+      tris.push((area > 0 ? 1 : -1) === facing ? ids : [ids[0], ids[2], ids[1]]);
+    };
+    faces.forEach((tri) => pushFace(tri, 1));
+    // Flat underside. A facet lying entirely on the ground has no thickness
+    // and is already closed by its own top face.
+    faces.filter((tri) => !tri.every(onGround)).forEach(([a, b, c]) => pushFace([slot(a), slot(b), slot(c)], -1));
+    // Side walls only where the outline rises above the ground (imported
+    // meshes). They must face away from the model: use the 3D normal, since a
+    // wall can be vertical and has no signed XY area.
+    const V = (i) => new THREE.Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+    const pushWall = (ids) => {
+      const [p, q, r] = [V(ids[0]), V(ids[1]), V(ids[2])];
+      const normal = new THREE.Vector3().subVectors(q, p).cross(new THREE.Vector3().subVectors(r, p));
+      const outward = new THREE.Vector3(q.y - p.y, -(q.x - p.x), 0);
+      if (normal.lengthSq() < 1e-12) return;
+      tris.push(normal.dot(outward) >= 0 ? ids : [ids[0], ids[2], ids[1]]);
+    };
+    boundary.forEach(([a, b]) => {
+      const aGround = onGround(a), bGround = onGround(b);
+      if (aGround && bGround) return;
+      if (aGround) pushWall([a, b, b + count]);
+      else if (bGround) pushWall([a, b, a + count]);
+      else { pushWall([a, b, b + count]); pushWall([a, b + count, a + count]); }
+    });
+
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setIndex(tris.flat());
     geometry.computeVertexNormals();
     geometry.userData.outerFaces = faces;
+    geometry.userData.filled = true;
     return geometry;
   }
 
@@ -259,6 +345,19 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
         : [(n1[0] + n2[0]) * wallThickness / denom, (n1[1] + n2[1]) * wallThickness / denom];
       return [p1[0] + ox, p1[1] + oy];
     });
+
+    // A true inset vertex lies at least wallThickness from every outline edge
+    // (that is what "inset" means), and this holds exactly while the outline
+    // can still hold a wall that thick. Past that point the vertex-wise mitre
+    // polygon turns inside out; it later even looks convex and positive-area
+    // again, so only this distance test is reliable. The model is simply solid
+    // then.
+    const distToEdge = (p, i) => {
+      const a = P(loop[i]), b = P(loop[(i + 1) % n]);
+      return ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+    };
+    const insetExists = inner.every((p) => loop.every((_, i) => distToEdge(p, i) >= wallThickness - 1e-6));
+    if (!insetExists) return makeSolidGeometry(topPositions, topFaces);
 
     // 3. Vertical ceiling offset that keeps ~wallThickness of normal material.
     const topGeometry = new THREE.BufferGeometry();
@@ -386,6 +485,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setIndex(tris.flat());
     geometry.computeVertexNormals();
+    // Exposed for the UI: a shell whose ceiling has reached the ground
+    // everywhere is a solid in all but name.
+    geometry.userData.filled = faces.length > 0 && faces.every((tri) => tri.every((v) => ceilingZ(v) <= 1e-6));
     geometry.userData.outerFaces = faces;
     return geometry;
   }
@@ -491,13 +593,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     // (The former centroid / z-sum filters created elevated boundary vertices
     // and broke the rim.)
     triangles.forEach(([a, b, c]) => indices.push(a, b, c));
-    let geometry;
-    try {
-      geometry = makeShellGeometry(positions, indices, settings.shellThickness);
-    } catch (error) {
-      console.warn('Mountain shell fallback to solid:', error.message);
-      geometry = makeSolidGeometry(positions, indices);
-    }
+    const geometry = buildPrintGeometry(positions, indices, 'Mountain');
     const facetTriangles = geometry.userData.outerFaces;
     geometry.computeBoundingSphere();
     // Keep an explicit base color as a reliable fallback across WebGL color
@@ -558,13 +654,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
       const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
       facets.push([a, b, c]);
     }
-    let geometry;
-    try {
-      geometry = makeShellGeometry(positions, indices, settings.shellThickness);
-    } catch (error) {
-      console.warn('Imported mountain shell fallback to solid:', error.message);
-      geometry = makeSolidGeometry(positions, indices);
-    }
+    const geometry = buildPrintGeometry(positions, indices, 'Imported mountain');
     geometry.computeBoundingSphere();
     const terrain = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#b7d0bc', flatShading: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
     terrain.name = 'Imported mountain terrain';
@@ -592,7 +682,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     const blob = new Blob([JSON.stringify(exportMesh, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `mountain3d-seed-${settings.randomSeed}.json`;
+    link.download = `${exportBaseName()}.json`;
     link.click();
     URL.revokeObjectURL(link.href);
   }
@@ -625,7 +715,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([buffer], { type: 'model/stl' }));
-    link.download = `mountain3d-printable-shell-${settings.baseSize}mm.stl`;
+    link.download = `${exportBaseName()}.stl`;
     link.click();
     URL.revokeObjectURL(link.href);
   }
@@ -644,7 +734,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
         if (data.format !== 'mountain3d-json' || ![1, 2].includes(data.version) || !Array.isArray(data.vertices) || !Array.isArray(data.faces)) throw new Error('Unsupported Mountain 3D JSON file.');
         if (data.vertices.length % 3 || data.faces.length % 3) throw new Error('Malformed mesh data.');
         importedTop = { vertices: data.vertices, faces: data.faces };
-        settings = { ...settings, ...(data.settings ?? {}) };
+        // Only known settings are taken from the file, so a key that was
+        // retired (or never existed) cannot sneak back in.
+        const imported = Object.fromEntries(Object.entries(data.settings ?? {}).filter(([key]) => key in defaultSettings));
+        settings = { ...settings, ...imported };
         seedHistory = [];
         rebuild();
       } catch (error) {
@@ -809,6 +902,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
   <section class="workspace">
     <aside class="controls">
+      <div class="variant-bar"><button class="ghost" on:click={previousVariant} disabled={seedHistory.length === 0}>← Back</button><span>Variant <b>#{settings.randomSeed}</b></span><button class="ghost" on:click={shuffleSeed}>New variant</button></div>
       <div class="panel-intro">
         <p class="eyebrow">PARAMETRIC BUILD</p>
         <h2>Shape the terrain</h2>
@@ -822,25 +916,22 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
         <label>Height <strong>{settings.mountainHeight} mm</strong><input type="range" min={limits.mountainHeight[0]} max={limits.mountainHeight[1]} step={limits.mountainHeight[2]} bind:value={settings.mountainHeight} on:input={rebuild} /></label>
         <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min={limits.facetCount[0]} max={limits.facetCount[1]} step={limits.facetCount[2]} bind:value={settings.facetCount} on:input={rebuild} /></label>
         <label>Terrain variation <strong>{Math.round(settings.roughness * 100)}%</strong><input type="range" min={limits.roughness[0]} max={limits.roughness[1]} step={limits.roughness[2]} bind:value={settings.roughness} on:input={rebuild} /></label>
-        <div class="seed-row"><button class="ghost" on:click={previousVariant} disabled={seedHistory.length === 0}>← Back</button><span>Variant <b>#{settings.randomSeed}</b></span><button class="ghost" on:click={shuffleSeed}>New variant</button></div>
-        <button class="ghost share" on:click={copyLink} disabled={!!importedTop}>{linkCopied ? 'Link copied' : 'Copy link to this model'}</button>
-        {#if importedTop}<p class="hint">An imported model can't travel in a link. Share it with Export JSON instead.</p>{/if}
-        <label>Shell thickness <strong>{settings.shellThickness} mm</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} /></label>
+        <label>Shell thickness <strong>{settings.shellThickness} mm{solidModel ? ' · solid' : ''}</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} disabled={settings.fullyFilled} /></label>
+        <label class="switch"><input type="checkbox" bind:checked={settings.fullyFilled} on:change={rebuild} /><span></span>Fully filled</label>
+        {#if settings.fullyFilled}<p class="hint">Prints a solid model at any size, ignoring the shell thickness.</p>{/if}
       </div>
-
-      <div class="print-card">
-        <div class="section-title">Print check</div>
-        <label>Printer bed <strong>{settings.printerBed} × {settings.printerBed} mm</strong><input type="range" min="160" max="400" step="10" bind:value={settings.printerBed} /></label>
-        <strong class="fit-status" class:fits={fitsBed}>{fitsBed ? 'FITS ONE PIECE' : 'SPLIT REQUIRED'}</strong>
-      </div>
-
-      <button class="primary" on:click={exportPrintableStl}>Export printable STL</button>
 
       <details class="advanced">
         <summary>Advanced shape</summary>
         <label>Extra peaks <strong>{settings.secondarySummits}</strong><input type="range" min={limits.secondarySummits[0]} max={limits.secondarySummits[1]} step={limits.secondarySummits[2]} bind:value={settings.secondarySummits} on:input={rebuild} /></label>
         <label>Peak separation <strong>{settings.summitSeparation} mm</strong><input type="range" min={limits.summitSeparation[0]} max={limits.summitSeparation[1]} step={limits.summitSeparation[2]} bind:value={settings.summitSeparation} on:input={rebuild} /></label>
       </details>
+
+      <div class="actions">
+        <button class="ghost share" on:click={copyLink} disabled={!!importedTop}>{linkCopied ? 'Link copied' : 'Copy link to this model'}</button>
+        {#if importedTop}<p class="hint">An imported model can't travel in a link. Share it with Export JSON instead.</p>{/if}
+        <button class="primary" on:click={exportPrintableStl}>Export printable STL</button>
+      </div>
 
       <details class="advanced">
         <summary>Import / export</summary>
@@ -853,7 +944,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     <section class="viewport-panel">
       <div class="viewport" bind:this={viewport}></div>
       <div class="viewport-hud top-left"><span class="dot orange"></span> INVENTED TERRAIN / PROTOTYPE 01</div>
-      <div class="dimensions"><span>MODEL</span><b>{Math.round(footprint.x)} × {Math.round(footprint.y)} × {settings.mountainHeight} mm</b><span>BED</span><b>{settings.printerBed} × {settings.printerBed} mm</b><strong class:fits={fitsBed}>{fitsBed ? 'FITS ONE PIECE' : 'SPLIT REQUIRED'}</strong></div>
+      <div class="dimensions"><span>MODEL</span><b>{Math.round(footprint.x)} × {Math.round(footprint.y)} × {settings.mountainHeight} mm</b></div>
       <div class="viewport-hud bottom-left">Drag to rotate · Scroll or pinch to zoom</div>
     </section>
   </section>
