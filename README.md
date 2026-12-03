@@ -2,19 +2,19 @@
 
 Created by **Marco Robol**.
 
-A web app for designing an invented, low-poly avalanche-training mountain and exporting it as a 3D-printable hollow shell. Broad triangular facets are labelled with their slope inclination on screen, inspired by the ORTOVOX Safety Academy mountain but not a copy of it. An optional Blender script is included for importing the generated terrain.
+A web app for making printable low-poly avalanche-training terrain, from either an invented mountain or a real location. Broad triangular facets are labelled with their slope inclination on screen. The invented terrain is inspired by the ORTOVOX Safety Academy mountain, but is not a copy.
 
 ## The web app
 
 Open the app and shape the mountain in the panel on the left; the 3D view always fills the remaining screen height. Drag to rotate and scroll or pinch to zoom (the model stays centred, so you can inspect the whole underside).
 
-### Shape
+### Invented terrain
 
 | Control | What it does |
 | --- | --- |
 | **Footprint** | Longest side of the model in mm (200–500). The terrain is slightly elliptical, so the real `X × Y` is shown next to it. |
 | **Height** | Mountain height in mm (50–220), independent of the footprint: a larger footprint with the same height gives gentler slopes. |
-| **Detail** | Approximate number of terrain facets (6–70). 4–6 is a good range for the simplified reference style. |
+| **Detail** | Approximate number of terrain facets (6–1,200). Use the low end for broad, simple facets. |
 | **Terrain variation** | How irregular the facet heights are (0–80 %). |
 | **Variant / New variant / ← Back** | The bar at the top of the panel, so it stays visible on a phone without scrolling. Each variant is a seeded layout. **New variant** draws another one; **← Back** steps back through the ones you left behind. Other settings are kept. |
 | **Shell thickness** | Wall thickness in mm (5–150), measured perpendicular to the outer facets. Thicker walls shrink the cavity; once the underside is completely flat the label shows `· solid`. |
@@ -47,11 +47,20 @@ Copy the URL straight from the browser or press **Copy link to this model**, jus
 - **Advanced shape**: **Extra peaks** (0–3) adds secondary summits; **Peak separation** (45–110 mm) controls how far apart they must be.
 - **Import / export**: **Export JSON for Blender** saves the current terrain and settings; **Import Mountain JSON** reloads it (the app rebuilds the hollow shell from the imported surface); **Reset to defaults** restores the starting model.
 
+## Real location
+
+Choose **Real location** in the header to open `real.html`. Pan or click the map to centre the north-pointing hexagon, or submit a place name and choose a result. **Area size** sets the corner-to-corner distance (1–12 km). **Vertical scale** sets the relief multiplier (1×–3×); preview slope labels reflect the resulting model, not the original terrain slopes when the relief is exaggerated.
+
+The model samples elevations along the straight hexagon sides and at selected interior points. Raising **Detail** also increases the number of samples along each side, so the outer triangles shrink with the interior ones. Vertical walls join the terrain to a level base. Adjust the print footprint, detail (14–1,200 terrain facets) and shell thickness, then export an STL. The share link includes the coordinates, area size, vertical scale and print settings; the dated STL filename includes the same values. Terrain is approximate: low-poly sampling can still miss narrow features.
+
+The page runs entirely in the browser, with an internet connection for [OpenStreetMap](https://www.openstreetmap.org/copyright) maps, [Nominatim](https://nominatim.org/) place search and [AWS Open Data Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) elevations. Search runs only on submit, with no autocomplete. Deployments can set `VITE_GEOCODER_URL` at build time to use another Nominatim-compatible endpoint.
+
 ## Run it locally
 
 ```bash
 npm install
 npm run dev      # local dev server
+npm test         # offline mesh, DEM sampling and URL checks
 npm run build    # production build in dist/
 ```
 

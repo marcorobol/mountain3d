@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test",
     "build": "vite build",
     "preview": "vite preview"
   },
   "dependencies": {
+    "delaunator": "^5.1.0",
+    "leaflet": "^1.9.4",
     "three": "^0.177.0"
   },
   "devDependencies": {

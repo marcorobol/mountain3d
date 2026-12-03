@@ -18,6 +18,8 @@ h1 { font-size: 19px; font-weight: 700; letter-spacing: -.03em; }
 .credit { display: inline-flex; align-items: baseline; gap: 6px; color: #c5d0ca; font: 500 10px 'DM Mono', monospace; letter-spacing: .1em; text-transform: uppercase; text-decoration: none; white-space: nowrap; }
 .credit span { color: #687b74; }
 .credit:hover, .credit:hover span { color: #f1b079; }
+.page-link { color: #e9a365; font: 500 10px 'DM Mono', monospace; letter-spacing: .1em; text-transform: uppercase; text-decoration: none; white-space: nowrap; }
+.page-link:hover { color: #f1b079; }
 .workspace { display: grid; grid-template-columns: 310px minmax(0, 1fr); flex: 1; min-height: 0; }
 .controls { padding: 30px 24px; border-right: 1px solid #253637; background: #111b1c; min-height: 0; overflow-y: auto; }
 .panel-intro h2 { margin: 0 0 8px; font-size: 25px; letter-spacing: -.05em; }
@@ -42,6 +44,37 @@ input[type='range'] { display: block; width: 100%; margin-top: 11px; accent-colo
 .switch input:checked + span::after { left: 17px; background: #fff1d2; }
 .switch + .hint { margin: -4px 0 14px; }
 input[type='range']:disabled { opacity: .35; cursor: default; }
+button:disabled { opacity: .35; cursor: default; }
+
+/* Second page: real terrain. The map sits over the 3D view and the hexagonal
+   area is always at the centre of the map. */
+.variant-bar .coords { color: #c5d0ca; font: 400 11px 'DM Mono', monospace; }
+.terrain-info { display: grid; gap: 6px; margin-top: 14px; padding: 12px 14px; border: 1px solid #2b3c3b; background: #0f1819; color: #84968f; font: 400 11px 'DM Mono', monospace; }
+.terrain-info div { display: flex; justify-content: space-between; }
+.terrain-info b { color: #e7b37a; font-weight: 400; }
+.attribution { margin-top: 22px; color: #5f716b; font-size: 10px; line-height: 1.6; }
+.attribution a { color: #a4b7ae; }
+.map-panel { position: absolute; z-index: 3; right: 20px; bottom: 20px; width: min(46%, 520px); height: 46%; min-width: 280px; display: flex; flex-direction: column; border: 1px solid #344747; background: #111b1c; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+.map-panel.expanded { left: 20px; top: 20px; width: auto; height: auto; }
+.map-search { position: relative; z-index: 1; flex: none; border-bottom: 1px solid #253637; }
+.map-search form { display: flex; }
+.map-search form button { padding: 0 12px; border: 0; background: #253637; color: #e7eee8; cursor: pointer; }
+.map-search input { flex: 1; min-width: 0; padding: 10px 12px; border: 0; border-bottom: 1px solid transparent; color: #e7eee8; background: #111b1c; font-size: 16px; outline: none; }
+.map-search input:focus { border-bottom-color: #e99a61; }
+.map-search input::placeholder { color: #5f716b; }
+.search-note { padding: 6px 12px; color: #a4b7ae; font: 400 11px 'DM Mono', monospace; }
+.search-results { position: absolute; left: 0; right: 0; top: 100%; max-height: min(230px, 30vh); overflow: auto; margin: 0; padding: 4px 0; list-style: none; background: #111b1c; border: 1px solid #344747; border-top: 0; }
+.search-results li { padding: 0; }
+.result { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 12px; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.result:hover, .result:focus { background: #172424; outline: none; }
+.search-results b { color: #f2b175; font-size: 12px; font-weight: 500; }
+.search-results span { color: #84968f; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.map { flex: 1; min-height: 0; background: #1a2626; isolation: isolate; }
+.map-toggle { flex: none; min-height: 32px; padding: 8px; border: 0; border-top: 1px solid #253637; color: #a9bbb3; background: #111b1c; font-size: 11px; cursor: pointer; }
+.map-toggle:hover { color: #f1b079; }
+.center-mark { width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #e99a61; border-radius: 50%; box-shadow: 0 0 0 2px rgba(13, 21, 22, .6); }
+.viewer-status { position: absolute; z-index: 2; left: 28px; top: 110px; max-width: 60%; padding: 8px 12px; border: 1px solid #344747; background: rgba(13, 21, 22, .88); color: #e7eee8; font: 400 11px 'DM Mono', monospace; pointer-events: none; }
+.viewer-status.error { color: #ff9d7a; border-color: #8a4a35; }
 /* Share + export get their own block, clearly separated from the sections above. */
 .actions { margin-top: 30px; }
 button.share { display: block; width: 100%; margin: 0 0 10px; }
@@ -81,5 +114,15 @@ details.advanced label { margin-top: 18px; }
   .controls { border-right: 0; border-top: 1px solid #253637; overflow: visible; }
   /* Touch-sized targets for the variant buttons. */
   .variant-bar button.ghost { min-height: 44px; padding: 10px 14px; font-size: 12px; }
+  .map-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; height: 44%; min-width: 0; }
+  .map-panel.expanded { inset: 12px; height: auto; }
+  .map-toggle { min-height: 44px; }
+  .variant-bar .coords { font-size: 10px; }
   .viewport-panel { min-height: 65vh; }
+}
+@media (max-width: 540px) {
+  .topbar { gap: 8px; }
+  .topbar .status-pill { display: none; }
+  .topbar .credit { font-size: 8px; }
+  .topbar h1 { font-size: 16px; }
 }
