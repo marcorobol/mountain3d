@@ -7,7 +7,7 @@
   import { limitsOf, readParams, shareUrl } from './lib/link.js';
   import { realSpec as spec, realDefaults } from './lib/specs.js';
   import { geometryForStl, encodeBinaryStl, downloadBlob, exportFileName } from './lib/export.js';
-  import { loadTerrain, hexagonLatLng, TERRAIN_CREDIT } from './lib/dem.js';
+  import { loadTerrain, hexagonLatLng } from './lib/dem.js';
   import { buildRealTerrain } from './lib/realModel.js';
 
   const limits = limitsOf(spec);
@@ -117,7 +117,10 @@
       model.add(makeTerrainMesh(geometry, 'Real terrain'));
       footprint = built.footprint;
       modelHeight = built.heightMm;
-      terrainInfo = { minElev: built.minElev, maxElev: built.maxElev, zoom: terrain.zoom, mpp: terrain.metersPerPixel };
+      terrainInfo = {
+        minElev: built.minElev, maxElev: built.maxElev, mpp: terrain.metersPerPixel,
+        source: terrain.source, attributionUrl: terrain.attributionUrl, fallback: terrain.fallback,
+      };
       solidModel = geometry.userData.filled;
       printableStlMesh = geometryForStl(geometry);
       status = 'ready';
@@ -284,7 +287,8 @@
           <div class="terrain-info">
             <div><span>Elevation</span><b>{Math.round(terrainInfo.minElev)} – {Math.round(terrainInfo.maxElev)} m</b></div>
             <div><span>Relief</span><b>{Math.round(terrainInfo.maxElev - terrainInfo.minElev)} m</b></div>
-            <div><span>Detail</span><b>{terrainInfo.mpp < 10 ? terrainInfo.mpp.toFixed(1) : Math.round(terrainInfo.mpp)} m/px</b></div>
+            <div><span>Tile spacing</span><b>{terrainInfo.mpp < 10 ? terrainInfo.mpp.toFixed(1) : Math.round(terrainInfo.mpp)} m/px</b></div>
+            <div><span>Source</span><b><a href={terrainInfo.attributionUrl}>{terrainInfo.source}</a>{terrainInfo.fallback ? ' (fallback)' : ''}</b></div>
           </div>
         {/if}
       </div>
@@ -303,7 +307,7 @@
         <button class="primary" on:click={exportStl} disabled={status !== 'ready'}>Export printable STL</button>
       </div>
 
-      <p class="attribution">Map and search © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · <a href="https://registry.opendata.aws/terrain-tiles/">{TERRAIN_CREDIT}</a></p>
+      <p class="attribution">Map and search © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>
     </aside>
 
     <section class="viewport-panel">

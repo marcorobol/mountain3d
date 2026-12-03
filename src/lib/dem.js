@@ -1,26 +1,29 @@
-// Real elevation for a patch of the world: AWS Open Data "Terrain Tiles"
-// (Terrarium-encoded PNG, a global mosaic of SRTM, GMTED, ETOPO1 and NED).
-// Free, no key, and served with CORS for any origin, so GitHub Pages can read
-// it straight from the browser.
-//
-// Everything except fetching and decoding the PNGs is pure and tested headlessly.
+// Terrarium-encoded elevation tiles, read directly from the browser.
 // Coordinates are global Mercator pixels; y grows southwards.
 
-export const TERRAIN_CREDIT = 'Terrain tiles: AWS Open Data (SRTM, GMTED, ETOPO1, NED)';
-const tileUrl = (zoom, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${x}/${y}.png`;
-const worldSize = (zoom) => 256 * 2 ** zoom;
-
-export const lonToX = (lon, zoom) => ((lon + 180) / 360) * worldSize(zoom);
-export const latToY = (lat, zoom) => {
-  const radians = (lat * Math.PI) / 180;
-  return ((1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2) * worldSize(zoom);
+const mapterhorn = {
+  name: 'Mapterhorn', attributionUrl: 'https://mapterhorn.com/attribution',
+  tileSize: 512, maxZoom: 15, pixelBudget: 2560,
+  url: (z, x, y) => `https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`,
 };
-export const xToLon = (x, zoom) => (x / worldSize(zoom)) * 360 - 180;
+const aws = {
+  name: 'AWS Terrain Tiles', attributionUrl: 'https://registry.opendata.aws/terrain-tiles/',
+  tileSize: 256, maxZoom: 14, pixelBudget: 600,
+  url: (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
+};
+const worldSize = (zoom, tileSize) => tileSize * 2 ** zoom;
+
+export const lonToX = (lon, zoom, tileSize = 256) => ((lon + 180) / 360) * worldSize(zoom, tileSize);
+export const latToY = (lat, zoom, tileSize = 256) => {
+  const radians = (lat * Math.PI) / 180;
+  return ((1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2) * worldSize(zoom, tileSize);
+};
+export const xToLon = (x, zoom) => (x / worldSize(zoom, 256)) * 360 - 180;
 export const yToLat = (y, zoom) => {
-  const n = Math.PI - (2 * Math.PI * y) / worldSize(zoom);
+  const n = Math.PI - (2 * Math.PI * y) / worldSize(zoom, 256);
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 };
-export const metersPerPixel = (lat, zoom) => (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+export const metersPerPixel = (lat, zoom, tileSize = 256) => (156543.03392 * 256 * Math.cos((lat * Math.PI) / 180)) / worldSize(zoom, tileSize);
 
 // The model's footprint as map coordinates: the same regular hexagon the model
 // builder uses (one corner north, corner-to-corner = sizeKm).
@@ -33,11 +36,11 @@ export function hexagonLatLng(lat, lon, sizeKm, zoom = 12) {
   });
 }
 
-// Pick the zoom at which the patch spans at most ~600 px, and no finer than
-// zoom 14 (the source is ~30 m, so anything finer is only upsampled).
-export function chooseZoom(lat, sizeKm) {
-  for (let zoom = 14; zoom >= 10; zoom -= 1) {
-    if ((sizeKm * 1000) / metersPerPixel(lat, zoom) <= 600) return zoom;
+// Bound download and mosaic size without conflating tile spacing with the
+// native resolution of either provider's underlying elevation datasets.
+export function chooseZoom(lat, sizeKm, { tileSize, maxZoom, pixelBudget } = aws) {
+  for (let zoom = maxZoom; zoom >= 10; zoom -= 1) {
+    if ((sizeKm * 1000) / metersPerPixel(lat, zoom, tileSize) <= pixelBudget) return zoom;
   }
   return 10;
 }
@@ -72,10 +75,10 @@ export function makeSampler(mosaic, bounds, width, height) {
 
 // Terrarium tiles encode missing ground (voids) as -32768. Fill each void
 // from its known neighbours so a model never grows a spike into the basement.
-export function fillVoids(mosaic, width, height) {
+export function fillVoids(mosaic, width, height, maxPasses = 256) {
   const isVoid = (i) => !Number.isFinite(mosaic[i]) || mosaic[i] <= -32767.5;
   const filled = { count: 0 };
-  for (let pass = 0; pass < 256; pass += 1) {
+  for (let pass = 0; pass < maxPasses; pass += 1) {
     let voids = 0, changed = 0;
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
@@ -103,21 +106,26 @@ export function fillVoids(mosaic, width, height) {
 // The patch itself, from a tile accessor: mosaic of the bounding box, voids
 // filled, and an elevation sampler in LOCAL pixels (origin at the patch
 // centre, y southwards), which is what the model builder expects.
-export function terrainFromTiles(zoom, mpp, cx, cy, radiusPx, tileAt) {
+export function terrainFromTiles(zoom, mpp, cx, cy, radiusPx, tileAt, maxVoidPasses) {
   const bounds = mosaicBounds(cx, cy, radiusPx);
   const { mosaic, width, height } = assembleMosaic(bounds, tileAt);
-  const voidsFilled = fillVoids(mosaic, width, height);
+  const voidsFilled = fillVoids(mosaic, width, height, maxVoidPasses);
   const global = makeSampler(mosaic, bounds, width, height);
   return { zoom, metersPerPixel: mpp, radiusPx, voidsFilled, sample: (x, y) => global(cx + x, cy + y) };
 }
 
-// Terrarium tiles, cached per zoom/x/y for the life of the page.
+// Cache decoded tiles by provider and coordinates, with a bounded footprint.
 const tileCache = new Map();
-const tileSize = 256;
+const isMissingTile = (error) => error.status === 404 || error.status === 410;
 
-async function fetchTile(zoom, x, y) {
-  const response = await fetch(tileUrl(zoom, x, y));
-  if (!response.ok) throw new Error(`Terrain tile ${zoom}/${x}/${y} could not be loaded (${response.status}).`);
+async function fetchTile(source, zoom, x, y) {
+  const { tileSize } = source;
+  const response = await fetch(source.url(zoom, x, y), { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) {
+    const error = new Error(`${source.name} tile ${zoom}/${x}/${y} could not be loaded (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none' });
   try {
     if (bitmap.width !== tileSize || bitmap.height !== tileSize) throw new Error('Unexpected elevation tile size.');
@@ -135,24 +143,23 @@ async function fetchTile(zoom, x, y) {
   }
 }
 
-function loadTile(zoom, x, y) {
-  const key = `${zoom}/${x}/${y}`;
+function loadTile(source, zoom, x, y) {
+  const key = `${source.name}/${zoom}/${x}/${y}`;
   if (!tileCache.has(key)) {
-    const pending = fetchTile(zoom, x, y).catch((error) => {
+    const pending = fetchTile(source, zoom, x, y).catch((error) => {
       if (tileCache.get(key) === pending) tileCache.delete(key);
       throw error;
     });
     tileCache.set(key, pending);
-    if (tileCache.size > 96) tileCache.delete(tileCache.keys().next().value);
+    if (tileCache.size > 48) tileCache.delete(tileCache.keys().next().value);
   }
   return tileCache.get(key);
 }
 
-// Elevation patch for a hexagon of `sizeKm` corner-to-corner centred on a point.
-export async function loadTerrain(lat, lon, sizeKm) {
-  const zoom = chooseZoom(lat, sizeKm);
-  const mpp = metersPerPixel(lat, zoom);
-  const cx = lonToX(lon, zoom), cy = latToY(lat, zoom);
+async function loadPatch(source, lat, lon, sizeKm, zoom) {
+  const { tileSize } = source;
+  const mpp = metersPerPixel(lat, zoom, tileSize);
+  const cx = lonToX(lon, zoom, tileSize), cy = latToY(lat, zoom, tileSize);
   const radiusPx = (sizeKm * 1000) / 2 / mpp;
   const bounds = mosaicBounds(cx, cy, radiusPx);
   const tiles = new Map();
@@ -161,11 +168,34 @@ export async function loadTerrain(lat, lon, sizeKm) {
   const tileCount = 2 ** zoom;
   for (let ty = Math.floor(bounds.y0 / tileSize); ty <= Math.floor(bounds.y1 / tileSize); ty += 1) {
     for (let tx = Math.floor(bounds.x0 / tileSize); tx <= Math.floor(bounds.x1 / tileSize); tx += 1) {
-      pending.push(loadTile(zoom, wrap(tx, tileCount), Math.max(0, Math.min(tileCount - 1, ty)))
+      pending.push(loadTile(source, zoom, wrap(tx, tileCount), Math.max(0, Math.min(tileCount - 1, ty)))
         .then((tile) => tiles.set(`${tx}/${ty}`, tile)));
     }
   }
   await Promise.all(pending);
-  const tileAt = (x, y) => tiles.get(`${Math.floor(x / tileSize)}/${Math.floor(y / tileSize)}`)[wrap(y, tileSize) * tileSize + wrap(x, tileSize)];
-  return terrainFromTiles(zoom, mpp, cx, cy, radiusPx, tileAt);
+  const tileAt = (x, y) => {
+    const clampedY = Math.max(0, Math.min(tileCount * tileSize - 1, y));
+    return tiles.get(`${Math.floor(x / tileSize)}/${Math.floor(y / tileSize)}`)[(clampedY % tileSize) * tileSize + wrap(x, tileSize)];
+  };
+  const terrain = terrainFromTiles(zoom, mpp, cx, cy, radiusPx, tileAt, source === mapterhorn ? 8 : undefined);
+  return { ...terrain, source: source.name, attributionUrl: source.attributionUrl, fallback: source === aws };
+}
+
+// Try the whole area at one resolution and source so no seams are introduced
+// by mixing the datasets (or switching zoom levels inside the hexagon).
+export async function loadTerrain(lat, lon, sizeKm) {
+  const zoom = chooseZoom(lat, sizeKm, mapterhorn);
+  try {
+    return await loadPatch(mapterhorn, lat, lon, sizeKm, zoom);
+  } catch (error) {
+    // Mapterhorn only guarantees worldwide coverage through zoom 12.
+    if (zoom > 12 && isMissingTile(error)) {
+      try {
+        return await loadPatch(mapterhorn, lat, lon, sizeKm, 12);
+      } catch {
+        // Continue to AWS if the global Mapterhorn patch is also unusable.
+      }
+    }
+  }
+  return loadPatch(aws, lat, lon, sizeKm, chooseZoom(lat, sizeKm));
 }

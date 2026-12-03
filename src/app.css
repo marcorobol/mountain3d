@@ -52,6 +52,7 @@ button:disabled { opacity: .35; cursor: default; }
 .terrain-info { display: grid; gap: 6px; margin-top: 14px; padding: 12px 14px; border: 1px solid #2b3c3b; background: #0f1819; color: #84968f; font: 400 11px 'DM Mono', monospace; }
 .terrain-info div { display: flex; justify-content: space-between; }
 .terrain-info b { color: #e7b37a; font-weight: 400; }
+.terrain-info a { color: inherit; }
 .attribution { margin-top: 22px; color: #5f716b; font-size: 10px; line-height: 1.6; }
 .attribution a { color: #a4b7ae; }
 .map-panel { position: absolute; z-index: 3; right: 20px; bottom: 20px; width: min(46%, 520px); height: 46%; min-width: 280px; display: flex; flex-direction: column; border: 1px solid #344747; background: #111b1c; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
