@@ -73,9 +73,22 @@ export function orientFaces(topPositions, topFaces) {
   return faces;
 }
 
+// The terrain walks each boundary edge counterclockwise, so the wall walks
+// its top edge in reverse. Optional details replace entire boundary strips.
+function addWalls(positions, tris, boundary, groundIndex, faces, decorateWalls) {
+  const { replaced = new Set(), marks = [] } = decorateWalls?.(positions, tris, boundary, groundIndex, faces) ?? {};
+  for (const [a, b] of boundary) {
+    if (replaced.has(a)) continue;
+    const ga = groundIndex(a), gb = groundIndex(b);
+    if (b !== gb) tris.push([a, gb, b]);
+    if (a !== ga) tris.push([a, ga, gb]);
+  }
+  return marks;
+}
+
 // Closed solid with a flat bottom: the outer facets plus a level underside.
 // Used for "Fully filled" and whenever no clean hollow shell can be built.
-export function makeSolidGeometry(topPositions, topFaces) {
+export function makeSolidGeometry(topPositions, topFaces, decorateWalls) {
   const count = topPositions.length / 3;
   const P = (i) => [topPositions[i * 3], topPositions[i * 3 + 1], topPositions[i * 3 + 2]];
   const onGround = (i) => P(i)[2] <= 1e-6;
@@ -110,30 +123,14 @@ export function makeSolidGeometry(topPositions, topFaces) {
   // Flat underside. A facet lying entirely on the ground has no thickness
   // and is already closed by its own top face.
   faces.filter((tri) => !tri.every(onGround)).forEach(([a, b, c]) => pushFace([slot(a), slot(b), slot(c)], -1));
-  // Side walls only where the outline rises above the ground (imported
-  // meshes). They must face away from the model: use the 3D normal, since a
-  // wall can be vertical and has no signed XY area.
-  const V = (i) => new THREE.Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
-  const pushWall = (ids) => {
-    const [p, q, r] = [V(ids[0]), V(ids[1]), V(ids[2])];
-    const normal = new THREE.Vector3().subVectors(q, p).cross(new THREE.Vector3().subVectors(r, p));
-    const outward = new THREE.Vector3(q.y - p.y, -(q.x - p.x), 0);
-    if (normal.lengthSq() < 1e-12) return;
-    tris.push(normal.dot(outward) >= 0 ? ids : [ids[0], ids[2], ids[1]]);
-  };
-  boundary.forEach(([a, b]) => {
-    const aGround = onGround(a), bGround = onGround(b);
-    if (aGround && bGround) return;
-    if (aGround) pushWall([a, b, b + count]);
-    else if (bGround) pushWall([a, b, a + count]);
-    else { pushWall([a, b, b + count]); pushWall([a, b + count, a + count]); }
-  });
+  const wallMarks = addWalls(positions, tris, boundary, slot, faces, decorateWalls);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(tris.flat());
   geometry.computeVertexNormals();
   geometry.userData.outerFaces = faces;
+  geometry.userData.wallMarks = wallMarks;
   geometry.userData.filled = true;
   return geometry;
 }
@@ -153,7 +150,7 @@ export function makeSolidGeometry(topPositions, topFaces) {
 // If the outline rises above the ground (a real-terrain block), vertical side
 // walls join it down to a level ground loop first, and everything else is built
 // on that loop exactly as before.
-export function makeShellGeometry(topPositions, topFaces, wallThickness) {
+export function makeShellGeometry(topPositions, topFaces, wallThickness, decorateWalls) {
   const count = topPositions.length / 3;
   const P = (i) => [topPositions[i * 3], topPositions[i * 3 + 1], topPositions[i * 3 + 2]];
   const area2 = (A, B, C) => (B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1]);
@@ -209,7 +206,7 @@ export function makeShellGeometry(topPositions, topFaces, wallThickness) {
   ) > 1e-9);
   const corners = cornerOffsets.map((i) => loop[i]);
   const n = corners.length;
-  if (n < 3) return makeSolidGeometry(topPositions, topFaces);
+  if (n < 3) return makeSolidGeometry(topPositions, topFaces, decorateWalls);
   const inner = corners.map((v, i) => {
     const p0 = P(corners[(i - 1 + n) % n]), p1 = P(v), p2 = P(corners[(i + 1) % n]);
     const e1 = [p1[0] - p0[0], p1[1] - p0[1]], e2 = [p2[0] - p1[0], p2[1] - p1[1]];
@@ -234,7 +231,7 @@ export function makeShellGeometry(topPositions, topFaces, wallThickness) {
   };
   const insetExists = inner.every((p) => corners.every((_, i) => distToEdge(p, i) >= wallThickness - 1e-6))
     && inner.every((p, i) => Math.hypot(p[0] - inner[(i + 1) % n][0], p[1] - inner[(i + 1) % n][1]) > 1e-4);
-  if (!insetExists) return makeSolidGeometry(topPositions, topFaces);
+  if (!insetExists) return makeSolidGeometry(topPositions, topFaces, decorateWalls);
 
   // 3. Vertical ceiling offset that keeps ~wallThickness of normal material.
   const topGeometry = new THREE.BufferGeometry();
@@ -266,24 +263,7 @@ export function makeShellGeometry(topPositions, topFaces, wallThickness) {
   };
   faces.forEach((tri) => pushFace(tri, 1));
 
-  // Vertical side walls where the outline rises above the ground (a terrain
-  // block): from each boundary edge down to its ground copy. The outer face
-  // already walks the edge a -> b, so the wall is the other side of it. A wall
-  // can be vertical, so orient it with its 3D normal, not a signed XY area.
-  const V = (i) => new THREE.Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
-  const pushWall = (ids) => {
-    const [p, q, r] = [V(ids[0]), V(ids[1]), V(ids[2])];
-    const normal = new THREE.Vector3().subVectors(q, p).cross(new THREE.Vector3().subVectors(r, p));
-    const outward = new THREE.Vector3(q.y - p.y, -(q.x - p.x), 0);
-    if (normal.lengthSq() < 1e-12) return;
-    tris.push(normal.dot(outward) >= 0 ? ids : [ids[0], ids[2], ids[1]]);
-  };
-  boundary.forEach(([a, b]) => {
-    if (onGround(a) && onGround(b)) return;
-    const ga = slot(a), gb = slot(b);
-    pushWall([a, b, gb]);
-    pushWall([a, gb, ga]);
-  });
+  const wallMarks = addWalls(positions, tris, boundary, slot, faces, decorateWalls);
 
   // Every vertex on the rim's inner boundary B' comes from ONE registry keyed
   // by position, so a mitre corner and a clip crossing that lands on it are
@@ -391,5 +371,6 @@ export function makeShellGeometry(topPositions, topFaces, wallThickness) {
   // everywhere is a solid in all but name.
   geometry.userData.filled = faces.length > 0 && faces.every((tri) => tri.every((v) => ceilingZ(v) <= 1e-6));
   geometry.userData.outerFaces = faces;
+  geometry.userData.wallMarks = wallMarks;
   return geometry;
 }

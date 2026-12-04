@@ -3,22 +3,26 @@
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
   import { makeShellGeometry, makeSolidGeometry } from './lib/geometry.js';
+  import { compassWallDetails } from './lib/compass.js';
   import { createViewer, makeTerrainMesh } from './lib/viewer.js';
   import { limitsOf, readParams, shareUrl } from './lib/link.js';
-  import { realSpec as spec, realDefaults } from './lib/specs.js';
+  import { realSpec as spec } from './lib/specs.js';
+  import { scalePresets, coverageLimits, groundCoverageKm, supportsCoverage, readRealSettings } from './lib/realScale.js';
   import { geometryForStl, encodeBinaryStl, downloadBlob, exportFileName } from './lib/export.js';
   import { loadTerrain, hexagonLatLng } from './lib/dem.js';
-  import { buildRealTerrain, simplifyRealTerrain } from './lib/realModel.js';
+  import { buildRealTerrain, hexagonSegments, simplifyRealTerrain } from './lib/realModel.js';
 
   const limits = limitsOf(spec);
   // Every setting is always in the query string, so a link reproduces the model.
-  let settings = { ...realDefaults, ...readParams(spec, window.location.search) };
+  let settings = readRealSettings(window.location.search);
+  $: coverageKm = groundCoverageKm(settings);
   let viewport;
   let mapElement;
   let viewer;
   let map;
   let hexagon;
   let centerMark;
+  let resizingMap = false;
   let model;
   let mounted = false;
   let buildId = 0;
@@ -31,22 +35,45 @@
   let footprint = { x: 0, y: 0 };
   let modelHeight = 0;
   let solidModel = false;
+  let compassMarks = [];
+  $: missingCompassMarks = ['N', 'S', 'W', 'E', 'horizontal scale'].filter((mark) => !compassMarks.includes(mark));
   let printableStlMesh = null;
   let mapExpanded = false;
   let framed = '';
 
   const fmtCoord = (value, positive, negative) => `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
+  const fmtNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+  const coverageWarning = `Supported ground coverage is ${coverageLimits.min}–${coverageLimits.max} km. Adjust the footprint or horizontal scale.`;
 
   // --- Map: the area always sits at the centre of the map ---
-  function drawHexagon() {
-    if (!hexagon) return;
-    hexagon.setLatLngs(hexagonLatLng(settings.lat, settings.lon, settings.sizeKm));
+  function selectionOutline(lat, lon) {
+    const km = groundCoverageKm(settings);
+    return supportsCoverage(km) ? hexagonLatLng(lat, lon, km) : [];
+  }
+
+  function updateCoverage() {
+    if (hexagon) {
+      const { lat, lon } = settings;
+      const outline = selectionOutline(lat, lon);
+      hexagon.setLatLngs(outline);
+      if (outline.length) {
+        const zoom = map.getBoundsZoom(L.latLngBounds(outline), false, L.point(48, 48));
+        if (zoom < map.getZoom()) map.setView([lat, lon], zoom, { animate: false });
+      }
+    }
+    scheduleRebuild();
+  }
+
+  function setHorizontalScale(value) {
+    if (!scalePresets.includes(value) || value === settings.horizontalScale) return;
+    settings.horizontalScale = value;
+    updateCoverage();
   }
 
   function initMap() {
-    const outline = hexagonLatLng(settings.lat, settings.lon, settings.sizeKm);
+    const outline = selectionOutline(settings.lat, settings.lon);
     map = L.map(mapElement, { worldCopyJump: true, trackResize: false });
-    const zoom = map.getBoundsZoom(L.latLngBounds(outline), false, L.point(48, 48));
+    const zoom = outline.length ? map.getBoundsZoom(L.latLngBounds(outline), false, L.point(48, 48)) : 12;
     map.setView([settings.lat, settings.lon], Math.min(14, zoom));
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
@@ -57,10 +84,11 @@
     // While dragging, only the overlay follows; the (network) rebuild waits for the end.
     map.on('move', () => {
       const center = map.getCenter();
-      hexagon.setLatLngs(hexagonLatLng(center.lat, center.lng, settings.sizeKm));
+      hexagon.setLatLngs(selectionOutline(center.lat, center.lng));
       centerMark.setLatLng(center);
     });
     map.on('moveend', () => {
+      if (resizingMap) return;
       const center = map.getCenter();
       const { lat, lon } = readParams(spec, new URLSearchParams({ lat: center.lat, lon: center.wrap().lng }));
       if (lat === settings.lat && lon === settings.lon) return;
@@ -85,13 +113,27 @@
     clearTimeout(rebuildTimer);
     const id = ++buildId;
     const config = { ...settings };
+    const sizeKm = groundCoverageKm(config);
+    if (!supportsCoverage(sizeKm)) {
+      status = 'error';
+      statusMessage = coverageWarning;
+      printableStlMesh = null;
+      terrainInfo = null;
+      footprint = { x: 0, y: 0 };
+      modelHeight = 0;
+      framed = '';
+      solidModel = false;
+      viewer.newModel();
+      syncShareUrl();
+      return;
+    }
     status = 'loading';
     statusMessage = 'Loading terrain…';
     try {
-      const key = `${config.lat}/${config.lon}/${config.sizeKm}`;
+      const key = `${config.lat}/${config.lon}/${sizeKm}`;
       if (patchKey !== key) {
         patchKey = key;
-        const pending = loadTerrain(config.lat, config.lon, config.sizeKm);
+        const pending = loadTerrain(config.lat, config.lon, sizeKm);
         patchPromise = pending;
         pending.catch(() => { if (patchPromise === pending) patchKey = undefined; });
       }
@@ -101,15 +143,16 @@
         surfaceCache = { terrain, facetCount: config.facetCount, surface: simplifyRealTerrain(terrain, config.facetCount) };
       }
       const built = buildRealTerrain(terrain, config, surfaceCache.surface);
+      const wallDetails = config.compassEngraving ? compassWallDetails(hexagonSegments(config.facetCount), config.horizontalScale) : undefined;
       let geometry;
       if (config.fullyFilled) {
-        geometry = makeSolidGeometry(built.positions, built.indices);
+        geometry = makeSolidGeometry(built.positions, built.indices, wallDetails);
       } else {
         try {
-          geometry = makeShellGeometry(built.positions, built.indices, config.shellThickness);
+          geometry = makeShellGeometry(built.positions, built.indices, config.shellThickness, wallDetails);
         } catch (error) {
           console.warn('Real terrain shell fallback to solid:', error.message);
-          geometry = makeSolidGeometry(built.positions, built.indices);
+          geometry = makeSolidGeometry(built.positions, built.indices, wallDetails);
         }
       }
       geometry.computeBoundingSphere();
@@ -122,6 +165,7 @@
         source: terrain.source, attributionUrl: terrain.attributionUrl, fallback: terrain.fallback,
       };
       solidModel = geometry.userData.filled;
+      compassMarks = geometry.userData.wallMarks;
       printableStlMesh = geometryForStl(geometry);
       status = 'ready';
       frame();
@@ -239,7 +283,13 @@
     viewer = createViewer(viewport);
     initMap();
     const layoutObserver = new ResizeObserver((entries) => {
-      if (entries.some(({ target }) => target === mapElement)) map.invalidateSize({ animate: false });
+      if (entries.some(({ target }) => target === mapElement)) {
+        // Leaflet rounds pixel offsets when resizing. Don't turn that into a new location.
+        resizingMap = true;
+        map.invalidateSize({ animate: false });
+        map.setView([settings.lat, settings.lon], map.getZoom(), { reset: true });
+        resizingMap = false;
+      }
       if (entries.some(({ target }) => target === viewport)) frame();
     });
     layoutObserver.observe(mapElement);
@@ -285,7 +335,17 @@
 
       <div class="control-group">
         <div class="section-title">Location</div>
-        <label>Area size <strong>{settings.sizeKm} km corner to corner</strong><input type="range" min={limits.sizeKm[0]} max={limits.sizeKm[1]} step={limits.sizeKm[2]} bind:value={settings.sizeKm} on:input={() => { drawHexagon(); rebuild(); }} /></label>
+        <label>Footprint <strong>{settings.baseSize} mm corner to corner</strong><input type="range" min={limits.baseSize[0]} max={limits.baseSize[1]} step={limits.baseSize[2]} bind:value={settings.baseSize} on:input={updateCoverage} /></label>
+        <label>Horizontal scale
+          <select class="scale-field" value={settings.horizontalScale} on:change={(event) => setHorizontalScale(Number(event.currentTarget.value))}>
+            {#if !scalePresets.includes(settings.horizontalScale)}
+              <option value={settings.horizontalScale} disabled>1:{fmtNumber.format(settings.horizontalScale)}</option>
+            {/if}
+            {#each scalePresets as scale}<option value={scale}>1:{fmtNumber.format(scale)}</option>{/each}
+          </select>
+        </label>
+        <p class="coverage-summary">Ground coverage <strong>{fmtNumber.format(coverageKm)} km corner to corner</strong></p>
+        {#if !supportsCoverage(coverageKm)}<p class="hint" role="status">{coverageWarning}</p>{/if}
         <label>Vertical scale <strong>{settings.verticalScale.toFixed(1)}×</strong><input type="range" min={limits.verticalScale[0]} max={limits.verticalScale[1]} step={limits.verticalScale[2]} bind:value={settings.verticalScale} on:input={rebuild} /></label>
         {#if terrainInfo}
           <div class="terrain-info">
@@ -299,12 +359,18 @@
 
       <div class="control-group">
         <div class="section-title">Shape</div>
-        <label>Footprint <strong>{Math.round(footprint.x)} × {Math.round(footprint.y)} mm</strong><input type="range" min={limits.baseSize[0]} max={limits.baseSize[1]} step={limits.baseSize[2]} bind:value={settings.baseSize} on:input={rebuild} /></label>
         <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min={limits.facetCount[0]} max={limits.facetCount[1]} step={limits.facetCount[2]} bind:value={settings.facetCount} on:input={scheduleRebuild} /></label>
         <p class="hint">More facets preserve smaller terrain features.</p>
         <label>Shell thickness <strong>{settings.shellThickness} mm{solidModel ? ' · solid' : ''}</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} disabled={settings.fullyFilled} /></label>
         <label class="switch"><input type="checkbox" bind:checked={settings.fullyFilled} on:change={rebuild} /><span></span>Fully filled</label>
         {#if settings.fullyFilled}<p class="hint">Prints a solid model at any size, ignoring the shell thickness.</p>{/if}
+        <label class="switch"><input type="checkbox" bind:checked={settings.compassEngraving} on:change={rebuild} /><span></span>Compass and scale engraving</label>
+        {#if settings.compassEngraving}
+          <p class="hint">Recesses N, S, W, E and the horizontal scale into the side walls.</p>
+          {#if status === 'ready' && missingCompassMarks.length}
+            <p class="hint" role="status">Not enough room to engrave: {missingCompassMarks.join(', ')}.</p>
+          {/if}
+        {/if}
       </div>
 
       <div class="actions">

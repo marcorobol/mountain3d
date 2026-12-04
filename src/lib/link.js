@@ -15,7 +15,8 @@ export function limitsOf(spec) {
 }
 
 export function clampToStep(value, { min, max, step }) {
-  return Math.min(max, Math.max(min, min + Math.round((value - min) / step) * step));
+  const snapped = step ? min + Math.round((value - min) / step) * step : value;
+  return Math.min(max, Math.max(min, snapped));
 }
 
 // Unknown, missing or out-of-range parameters are skipped, so a hand-edited

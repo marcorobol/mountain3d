@@ -14,28 +14,30 @@ export const inventedSpec = {
   solid: { name: 'fullyFilled', flag: true },
 };
 
-// Real terrain (real.html). `km` is the corner-to-corner size of the hexagonal
-// footprint; `x` is the vertical exaggeration.
+// Real terrain (real.html). `scale` is the horizontal denominator; `x` is
+// vertical exaggeration relative to that scale.
 const hemisphere = (value, positive, negative) => `${Math.abs(value).toFixed(4)}${value >= 0 ? positive : negative}`;
 
 export const realSpec = {
   lat: { name: 'lat', min: -85, max: 85, step: 0.0001, decimals: 4, file: (value) => hemisphere(value, 'N', 'S') },
   lon: { name: 'lon', min: -180, max: 180, step: 0.0001, decimals: 4, file: (value) => hemisphere(value, 'E', 'W') },
-  km: { name: 'sizeKm', min: 1, max: 12, step: 0.5, decimals: 1 },
+  scale: { name: 'horizontalScale', min: 1, max: 1000000 },
   x: { name: 'verticalScale', min: 1, max: 3, step: 0.1, decimals: 1 },
   s: { name: 'baseSize', min: 200, max: 500, step: 10 },
   f: { name: 'facetCount', min: 14, max: 1200, step: 2 },
   w: { name: 'shellThickness', min: 5, max: 150, step: 1 },
   solid: { name: 'fullyFilled', flag: true },
+  compass: { name: 'compassEngraving', flag: true },
 };
 
 export const realDefaults = {
   lat: 45.9763,
   lon: 7.6586,
-  sizeKm: 4,
+  horizontalScale: 4000000 / 300,
   verticalScale: 1,
   baseSize: 300,
   facetCount: 30,
   shellThickness: 10,
   fullyFilled: false,
+  compassEngraving: false,
 };

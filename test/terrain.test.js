@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { groundCoverageKm, readRealSettings, scalePresets, supportsCoverage } from '../src/lib/realScale.js';
 import { test } from 'node:test';
+import { compassWallDetails } from '../src/lib/compass.js';
 import { terrainFromTiles } from '../src/lib/dem.js';
 import { encodeBinaryStl, exportFileName, geometryForStl } from '../src/lib/export.js';
 import { makeShellGeometry, makeSolidGeometry } from '../src/lib/geometry.js';
@@ -66,6 +68,49 @@ test('flat elevations produce a printable solid without holes', () => {
   verifyClosed(mesh);
 });
 
+test('compass letters cut material from watertight solid and hollow walls', () => {
+  const terrain = { sample: (x, y) => 100 + (x * x + y * y) / 10, radiusPx: 100, metersPerPixel: 10 };
+  for (const facetCount of [14, 150, 1200]) {
+    const { positions, indices } = buildRealTerrain(terrain, { ...realDefaults, baseSize: 200, facetCount });
+    const details = compassWallDetails(hexagonSegments(facetCount));
+    for (const build of [makeSolidGeometry, (p, i, d) => makeShellGeometry(p, i, 5, d)]) {
+      const plain = build(positions, indices);
+      const engraved = build(positions, indices, details);
+      assert.deepEqual(engraved.userData.wallMarks, ['N', 'S', 'W', 'E']);
+      assert.deepEqual(engraved.userData.outerFaces, plain.userData.outerFaces);
+      assert.equal(engraved.userData.filled, plain.userData.filled);
+      const volumeRemoved = verifyClosed(plain) - verifyClosed(engraved);
+      assert(volumeRemoved > 15 && volumeRemoved < 40, `removed ${volumeRemoved} mm³`);
+    }
+  }
+});
+
+test('horizontal scale is recessed with closed digit counters and follows the selected ratio', () => {
+  const terrain = { sample: (x, y) => 100 + (x * x + y * y) / 10, radiusPx: 100, metersPerPixel: 10 };
+  const facetCount = 300;
+  const { positions, indices } = buildRealTerrain(terrain, { ...realDefaults, baseSize: 200, facetCount });
+  const segments = hexagonSegments(facetCount);
+  for (const build of [makeSolidGeometry, (p, i, d) => makeShellGeometry(p, i, 5, d)]) {
+    const compassOnly = verifyClosed(build(positions, indices, compassWallDetails(segments)));
+    const labels = [50000, 24689.375].map((scale) => {
+      const mesh = build(positions, indices, compassWallDetails(segments, scale));
+      assert.deepEqual(mesh.userData.wallMarks, ['N', 'S', 'W', 'E', 'horizontal scale']);
+      assert(verifyClosed(mesh) < compassOnly - 10);
+      return geometryForStl(mesh);
+    });
+    assert.notDeepEqual(labels[0], labels[1]);
+  }
+});
+
+test('compass engraving skips low walls without changing the model', () => {
+  const { positions, indices } = buildRealTerrain({ sample: () => 100, radiusPx: 55, metersPerPixel: 12 }, realDefaults);
+  const plain = makeShellGeometry(positions, indices, 5);
+  const engraved = makeShellGeometry(positions, indices, 5, compassWallDetails(hexagonSegments(realDefaults.facetCount), 50000));
+  assert.deepEqual(engraved.userData.wallMarks, []);
+  assert.deepEqual(geometryForStl(engraved), geometryForStl(plain));
+  verifyClosed(engraved);
+});
+
 test('ridge crests and valley bottoms become actual edges, with no random seed', () => {
   for (const sign of [-1, 1]) {
     const terrain = { radiusPx: 100, sample: (x, y) => 1000 + sign * 350 * Math.exp(-((x - 13) ** 2) / 35) + y };
@@ -127,12 +172,48 @@ test('both page specs round-trip all valid settings, including the invented defa
       const config = { ...defaults };
       for (const def of Object.values(spec)) {
         if (def.flag) config[def.name] = i % 2 === 0;
+        else if (!def.step) config[def.name] = def.min + i / 100 * (def.max - def.min);
         else config[def.name] = Number((def.min + Math.round(i / 100 * (def.max - def.min) / def.step) * def.step).toFixed(def.decimals ?? 0));
       }
       const query = writeParams(spec, config);
       assert.deepEqual(readParams(spec, query), config);
     }
   }
-  assert.match(exportFileName(realSpec, { ...realDefaults, lon: -112.1121 }, 'stl'),
-    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_km4\.0_x1\.0_s300_f30_w10_solid0\.stl$/);
+  assert.match(exportFileName(realSpec, { ...realDefaults, lon: -112.1121, horizontalScale: 25000, compassEngraving: true }, 'stl'),
+    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_scale25000_x1\.0_s300_f30_w10_solid0_compass1\.stl$/);
+});
+
+test('footprint and horizontal scale independently determine ground coverage', () => {
+  const config = { ...realDefaults, baseSize: 300, horizontalScale: 25000 };
+  assert.equal(groundCoverageKm(config), 7.5);
+  assert.equal(groundCoverageKm({ ...config, baseSize: 400 }), 10);
+  assert.equal(groundCoverageKm({ ...config, horizontalScale: 5000 }), 1.5);
+  assert.equal(groundCoverageKm({ ...config, verticalScale: 3 }), 7.5);
+  assert(supportsCoverage(1) && supportsCoverage(25));
+  assert(!supportsCoverage(0.9) && !supportsCoverage(25.1));
+});
+
+test('every scale preset works across the footprint range', () => {
+  for (const horizontalScale of scalePresets) {
+    for (let baseSize = realSpec.s.min; baseSize <= realSpec.s.max; baseSize += realSpec.s.step) {
+      assert(supportsCoverage(groundCoverageKm({ baseSize, horizontalScale })), `${baseSize} mm at 1:${horizontalScale}`);
+    }
+  }
+  assert.equal(groundCoverageKm({ baseSize: 250, horizontalScale: 50000 }), 12.5);
+  assert.equal(groundCoverageKm({ baseSize: 500, horizontalScale: 50000 }), 25);
+});
+
+test('old links preserve coverage and new links round-trip the exact scale', () => {
+  for (const baseSize of [200, 230, 300, 410, 500]) {
+    for (const km of [1, 4, 5.5, 12]) {
+      const settings = readRealSettings(`s=${baseSize}&km=${km}`);
+      assert.equal(settings.baseSize, baseSize);
+      assert.equal(groundCoverageKm(settings), km);
+      assert.deepEqual(readRealSettings(writeParams(realSpec, settings)), settings);
+    }
+  }
+  assert.equal(groundCoverageKm(readRealSettings('')), 4);
+  assert.equal(groundCoverageKm(readRealSettings('s=250&km=25')), 12);
+  assert.equal(groundCoverageKm(readRealSettings('s=300&km=4&scale=10000')), 3);
+  assert.equal(readRealSettings('s=250&scale=49500.25').horizontalScale, 49500.25);
 });
