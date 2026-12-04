@@ -36,6 +36,7 @@ const digits = {
   ':': ['0', '1', '0', '1', '0'],
   ',': ['00', '00', '00', '11', '10'],
   '.': ['0', '0', '0', '0', '1'],
+  '-': ['000', '000', '111', '000', '000'],
 };
 
 function cellOutlines(rows) {
@@ -73,10 +74,10 @@ const scaleFont = Object.fromEntries(Object.entries(digits).map(([char, rows]) =
   [char, { width: rows[0].length, outlines: cellOutlines(rows) }]));
 const scaleFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 
-function scaleOutlines(scale) {
-  const cell = HEIGHT / 5;
+export function blockTextOutlines(text, height) {
+  const cell = height / 5;
   let offset = 0;
-  return [...`1:${scaleFormat.format(scale)}`].flatMap((char) => {
+  return [...text].flatMap((char) => {
     const { width, outlines } = scaleFont[char];
     const placed = outlines.map((loop) => loop.map(([x, y]) => [(x + offset) * cell, y * cell]));
     offset += width + 1;
@@ -115,7 +116,7 @@ function hasRoom(faces, project, left, right) {
 // beginning at the north tip. The wall is triangulated around a glyph hole,
 // then connected to its recessed floor; no terrain or underside edges move.
 export function compassWallDetails(segments, horizontalScale) {
-  const scale = Number.isFinite(horizontalScale) && horizontalScale > 0 ? scaleOutlines(horizontalScale) : null;
+  const scale = Number.isFinite(horizontalScale) && horizontalScale > 0 ? blockTextOutlines(`1:${scaleFormat.format(horizontalScale)}`, HEIGHT) : null;
   return (positions, tris, boundary, groundIndex, faces) => {
     const next = new Map(boundary);
     const replaced = new Set(), marks = [];

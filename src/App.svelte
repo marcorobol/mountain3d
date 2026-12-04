@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import * as THREE from 'three';
   import { triangulate, convexHull, pointInPolygon, makeShellGeometry, makeSolidGeometry } from './lib/geometry.js';
-  import { createViewer, makeAngleSprite } from './lib/viewer.js';
+  import { createViewer, makeTerrainMesh, setSlopeAnglesVisible } from './lib/viewer.js';
   import { limitsOf, readParams, shareUrl } from './lib/link.js';
   import { inventedSpec as spec } from './lib/specs.js';
   import { geometryForStl, encodeBinaryStl, downloadBlob, exportFileName } from './lib/export.js';
@@ -10,6 +10,9 @@
   let viewport;
   let viewer;
   let model = new THREE.Group();
+  let terrainMesh;
+  let showSlopeAngles = true;
+  $: setSlopeAnglesVisible(terrainMesh, showSlopeAngles);
   let mounted = false;
   let exportMesh = null;
   let printableStlMesh = null;
@@ -58,11 +61,6 @@
     solidModel = geometry.userData.filled;
     return geometry;
   }
-
-  const colors = {
-    terrain: new THREE.Color('#a9c8b7'),
-    terrainHigh: new THREE.Color('#f0d7a1'),
-  };
 
   function terrainHeight(x, y, maxHeight) {
     const footprint = Math.max(0, 1 - (x / 116) ** 2 - (y / 106) ** 2) ** 0.72;
@@ -144,7 +142,6 @@
     }
     const triangles = triangulate(points);
     const positions = [];
-    const colorsArray = [];
     const indices = [];
     points.forEach((point) => {
       const minorPeakHeight = secondarySummits.reduce((total, summit) => total + 0.48 * settings.mountainHeight * Math.exp(-(((point.x - summit.x) / 31) ** 2 + ((point.y - summit.y) / 28) ** 2)), 0);
@@ -153,50 +150,15 @@
       // Interior vertices keep a small minimum height so no facet can become a
       // zero-thickness sheet where the terrain meets the ground.
       positions.push(point.x * scale, point.y * scale, point.ground ? 0 : Math.max(1.5, h));
-      const t = Math.min(1, h / settings.mountainHeight);
-      colorsArray.push(colors.terrain.r * (1 - t) + colors.terrainHigh.r * t, colors.terrain.g * (1 - t) + colors.terrainHigh.g * t, colors.terrain.b * (1 - t) + colors.terrainHigh.b * t);
     });
     // Delaunay covers exactly the convex hull, so every triangle belongs.
     // (The former centroid / z-sum filters created elevated boundary vertices
     // and broke the rim.)
     triangles.forEach(([a, b, c]) => indices.push(a, b, c));
     const geometry = buildPrintGeometry(positions, indices, 'Mountain');
-    const facetTriangles = geometry.userData.outerFaces;
     geometry.computeBoundingSphere();
-    // Keep an explicit base color as a reliable fallback across WebGL color
-    // management settings; the vertex colors still provide subtle elevation
-    // variation when supported by the renderer.
-    const terrainMaterial = new THREE.MeshStandardMaterial({
-      color: '#b7d0bc',
-      vertexColors: false,
-      flatShading: true,
-      roughness: 0.8,
-      metalness: 0,
-      side: THREE.DoubleSide,
-    });
-    const terrain = new THREE.Mesh(geometry, terrainMaterial);
-    terrain.name = 'Mountain terrain';
-    terrain.renderOrder = 1;
-    terrain.frustumCulled = false;
-    const edgeMaterial = new THREE.LineBasicMaterial({ color: '#30463f', transparent: true, opacity: 0.82 });
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 1), edgeMaterial);
-    edges.name = 'Low-poly facet edges';
-    edges.renderOrder = 3;
-    terrain.add(edges);
-    const positionAttribute = geometry.getAttribute('position');
-    facetTriangles.forEach(([ia, ib, ic]) => {
-      const a = new THREE.Vector3().fromBufferAttribute(positionAttribute, ia);
-      const b = new THREE.Vector3().fromBufferAttribute(positionAttribute, ib);
-      const c = new THREE.Vector3().fromBufferAttribute(positionAttribute, ic);
-      const normal = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3());
-      if (normal.z < 0) normal.negate();
-      const angle = Math.round(THREE.MathUtils.radToDeg(Math.atan2(Math.hypot(normal.x, normal.y), Math.abs(normal.z))));
-      const center = a.clone().add(b).add(c).multiplyScalar(1 / 3).addScaledVector(normal, 2.0);
-      const label = makeAngleSprite(angle);
-      label.position.copy(center);
-      terrain.add(label);
-    });
-    model.add(terrain);
+    terrainMesh = makeTerrainMesh(geometry, 'Mountain terrain');
+    model.add(terrainMesh);
     exportMesh = {
       format: 'mountain3d-json',
       version: 2,
@@ -216,29 +178,10 @@
     const xs = [], ys = [];
     for (let i = 0; i < positions.length; i += 3) { xs.push(positions[i]); ys.push(positions[i + 1]); }
     footprint = { x: Math.max(...xs) - Math.min(...xs), y: Math.max(...ys) - Math.min(...ys) };
-    const facets = [];
-    for (let i = 0; i < indices.length; i += 3) {
-      const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]];
-      facets.push([a, b, c]);
-    }
     const geometry = buildPrintGeometry(positions, indices, 'Imported mountain');
     geometry.computeBoundingSphere();
-    const terrain = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#b7d0bc', flatShading: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide }));
-    terrain.name = 'Imported mountain terrain';
-    terrain.add(new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 1), new THREE.LineBasicMaterial({ color: '#30463f', transparent: true, opacity: 0.82 })));
-    const attribute = geometry.getAttribute('position');
-    facets.forEach(([ia, ib, ic]) => {
-      const a = new THREE.Vector3().fromBufferAttribute(attribute, ia);
-      const b = new THREE.Vector3().fromBufferAttribute(attribute, ib);
-      const c = new THREE.Vector3().fromBufferAttribute(attribute, ic);
-      const normal = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3());
-      if (normal.z < 0) normal.negate();
-      const angle = Math.round(THREE.MathUtils.radToDeg(Math.atan2(Math.hypot(normal.x, normal.y), Math.abs(normal.z))));
-      const label = makeAngleSprite(angle);
-      label.position.copy(a.add(b).add(c).multiplyScalar(1 / 3).addScaledVector(normal, 2));
-      terrain.add(label);
-    });
-    model.add(terrain);
+    terrainMesh = makeTerrainMesh(geometry, 'Imported mountain terrain');
+    model.add(terrainMesh);
     exportMesh = { format: 'mountain3d-json', version: 2, units: 'mm', settings: { ...settings }, vertices: positions, faces: indices };
     printableStlMesh = geometryForStl(geometry);
     return { segments: 0, heights: [] };
@@ -389,6 +332,7 @@
         <label>Shell thickness <strong>{settings.shellThickness} mm{solidModel ? ' · solid' : ''}</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} disabled={settings.fullyFilled} /></label>
         <label class="switch"><input type="checkbox" bind:checked={settings.fullyFilled} on:change={rebuild} /><span></span>Fully filled</label>
         {#if settings.fullyFilled}<p class="hint">Prints a solid model at any size, ignoring the shell thickness.</p>{/if}
+        <label class="switch"><input type="checkbox" bind:checked={showSlopeAngles} /><span></span>Show slope angles</label>
       </div>
 
       <details class="advanced">

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { groundCoverageKm, readRealSettings, scalePresets, supportsCoverage } from '../src/lib/realScale.js';
 import { test } from 'node:test';
 import { compassWallDetails } from '../src/lib/compass.js';
+import { addTerrainContours } from '../src/lib/contours.js';
 import { terrainFromTiles } from '../src/lib/dem.js';
 import { encodeBinaryStl, exportFileName, geometryForStl } from '../src/lib/export.js';
 import { makeShellGeometry, makeSolidGeometry } from '../src/lib/geometry.js';
@@ -36,8 +37,70 @@ function verifyClosed(geometry) {
   return volume;
 }
 
+test('raised contours and engraved elevations preserve a watertight solid or shell', () => {
+  const terrain = { sample: (x, y) => 1600 + 8 * x + 3 * y, radiusPx: 100, metersPerPixel: 20 };
+  for (const facetCount of [30, 600]) {
+    const surface = simplifyRealTerrain(terrain, facetCount);
+    const { positions, indices } = buildRealTerrain(terrain, { ...realDefaults, baseSize: 400, facetCount }, surface);
+    const wall = compassWallDetails(hexagonSegments(facetCount), 10000);
+    for (const make of [() => makeSolidGeometry(positions, indices, wall), () => makeShellGeometry(positions, indices, 5, wall)]) {
+      const base = make();
+      const volume = verifyClosed(base);
+      const mesh = addTerrainContours(base, positions, surface.heights, 100);
+      assert.equal(mesh.getAttribute('normal').count, mesh.getAttribute('position').count);
+      assert(verifyClosed(mesh) > volume);
+      assert(mesh.userData.contours.levels.includes(1500));
+      if (facetCount === 30) assert(mesh.userData.contours.labels.includes(1500));
+      assert(mesh.userData.contours.labels.every((level) => level % 500 === 0));
+    }
+  }
+});
+
+test('flat terrain adds no contour geometry', () => {
+  const terrain = { sample: () => 1800, radiusPx: 100, metersPerPixel: 20 };
+  const surface = simplifyRealTerrain(terrain, 30);
+  const { positions, indices } = buildRealTerrain(terrain, realDefaults, surface);
+  const geometry = makeSolidGeometry(positions, indices);
+  const before = geometryForStl(geometry);
+  addTerrainContours(geometry, positions, surface.heights, 100);
+  assert.deepEqual(geometryForStl(geometry), before);
+  assert.deepEqual(geometry.userData.contours.levels, []);
+});
+
+test('ordinary and index contours are both 0.2 mm wide and 0.2 mm high', () => {
+  const positions = [-25, -25, 2, 125, -25, 17, -25, 125, 2];
+  const elevations = [-250, 1250, -250];
+  const mesh = addTerrainContours(makeSolidGeometry(positions, [0, 1, 2]), positions, elevations, 100);
+  verifyClosed(mesh);
+  const vertices = mesh.getAttribute('position');
+  for (const center of [10, 50]) { // 100 m and 500 m
+    const offsets = Array.from({ length: vertices.count }, (_, i) => i)
+      .filter((i) => vertices.getY(i) === -25 && Math.abs(vertices.getX(i) - center) < 1)
+      .map((i) => {
+        const x = vertices.getX(i);
+        const baseZ = 2 + (x + 25) * .1;
+        return [Number((x - center).toFixed(3)), Number((vertices.getZ(i) - baseZ).toFixed(3)) || 0];
+      })
+      .sort(([a], [b]) => a - b);
+    assert.deepEqual(offsets, [[-.1, 0], [-.065, .2], [.065, .2], [.1, 0]]);
+  }
+});
+
+test('500 and 1000 m contour intervals round-trip and generate the requested levels', () => {
+  const positions = [-25, -25, 2, 125, -25, 17, -25, 125, 2];
+  const elevations = [-250, 1250, -250];
+  for (const [interval, levels] of [[500, [0, 500, 1000]], [1000, [0, 1000]]]) {
+    const settings = readRealSettings(`contours=1&ci=${interval}`);
+    assert.equal(settings.contourInterval, interval);
+    assert.deepEqual(readRealSettings(writeParams(realSpec, settings)), settings);
+    const mesh = addTerrainContours(makeSolidGeometry(positions, [0, 1, 2]), positions, elevations, interval);
+    assert.deepEqual(mesh.userData.contours.levels, levels);
+    verifyClosed(mesh);
+  }
+});
+
 test('real terrain preserves straight subdivided sides and has a closed hollow or solid STL', () => {
-  for (const baseSize of [200, 300, 500]) {
+  for (const baseSize of [50, 200, 300, 500]) {
     for (const facetCount of [14, 30, 70, 150, 300, 600, 1200]) {
       const sample = (x, y) => 2000 + 1000 * Math.exp(-(x * x + y * y) / 5500) + 2 * x + y;
       const terrain = { sample, radiusPx: 100, metersPerPixel: 10 };
@@ -180,7 +243,7 @@ test('both page specs round-trip all valid settings, including the invented defa
     }
   }
   assert.match(exportFileName(realSpec, { ...realDefaults, lon: -112.1121, horizontalScale: 25000, compassEngraving: true }, 'stl'),
-    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_scale25000_x1\.0_s300_f30_w10_solid0_compass1\.stl$/);
+    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_scale25000_x1\.0_s300_f30_w10_solid0_compass1_contours0_ci100\.stl$/);
 });
 
 test('footprint and horizontal scale independently determine ground coverage', () => {
@@ -189,8 +252,8 @@ test('footprint and horizontal scale independently determine ground coverage', (
   assert.equal(groundCoverageKm({ ...config, baseSize: 400 }), 10);
   assert.equal(groundCoverageKm({ ...config, horizontalScale: 5000 }), 1.5);
   assert.equal(groundCoverageKm({ ...config, verticalScale: 3 }), 7.5);
-  assert(supportsCoverage(1) && supportsCoverage(25));
-  assert(!supportsCoverage(0.9) && !supportsCoverage(25.1));
+  assert(supportsCoverage(0.25) && supportsCoverage(25));
+  assert(!supportsCoverage(0.24) && !supportsCoverage(25.1));
 });
 
 test('every scale preset works across the footprint range', () => {
@@ -199,6 +262,10 @@ test('every scale preset works across the footprint range', () => {
       assert(supportsCoverage(groundCoverageKm({ baseSize, horizontalScale })), `${baseSize} mm at 1:${horizontalScale}`);
     }
   }
+  const smallest = readRealSettings('s=50&scale=5000');
+  assert.equal(smallest.baseSize, 50);
+  assert.equal(groundCoverageKm(smallest), 0.25);
+  assert.deepEqual(readRealSettings(writeParams(realSpec, smallest)), smallest);
   assert.equal(groundCoverageKm({ baseSize: 250, horizontalScale: 50000 }), 12.5);
   assert.equal(groundCoverageKm({ baseSize: 500, horizontalScale: 50000 }), 25);
 });

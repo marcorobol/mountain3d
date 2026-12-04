@@ -23,11 +23,13 @@ export const realSpec = {
   lon: { name: 'lon', min: -180, max: 180, step: 0.0001, decimals: 4, file: (value) => hemisphere(value, 'E', 'W') },
   scale: { name: 'horizontalScale', min: 1, max: 1000000 },
   x: { name: 'verticalScale', min: 1, max: 3, step: 0.1, decimals: 1 },
-  s: { name: 'baseSize', min: 200, max: 500, step: 10 },
+  s: { name: 'baseSize', min: 50, max: 500, step: 10 },
   f: { name: 'facetCount', min: 14, max: 1200, step: 2 },
   w: { name: 'shellThickness', min: 5, max: 150, step: 1 },
   solid: { name: 'fullyFilled', flag: true },
   compass: { name: 'compassEngraving', flag: true },
+  contours: { name: 'showContours', flag: true },
+  ci: { name: 'contourInterval', min: 50, max: 1000, step: 50 },
 };
 
 export const realDefaults = {
@@ -40,4 +42,6 @@ export const realDefaults = {
   shellThickness: 10,
   fullyFilled: false,
   compassEngraving: false,
+  showContours: false,
+  contourInterval: 100,
 };

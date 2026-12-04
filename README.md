@@ -2,7 +2,7 @@
 
 Created by **Marco Robol**.
 
-A web app for making printable low-poly avalanche-training terrain, from either an invented mountain or a real location. Broad triangular facets are labelled with their slope inclination on screen. The invented terrain is inspired by the ORTOVOX Safety Academy mountain, but is not a copy.
+A web app for making printable low-poly avalanche-training terrain, from either an invented mountain or a real location. Use **Show slope angles** on either page to toggle inclination labels on the triangular facets. The labels are preview-only and do not affect STL exports. The invented terrain is inspired by the ORTOVOX Safety Academy mountain, but is not a copy.
 
 ## The web app
 
@@ -49,11 +49,13 @@ Copy the URL straight from the browser or press **Copy link to this model**, jus
 
 ## Real location
 
-Choose **Real location** in the header to open `real.html`. Pan or click the map to centre the north-pointing hexagon, or submit a place name and choose a result. Set the print **Footprint** in millimetres and choose a **Horizontal scale** from the dropdown. For example, 250 mm at 1:50,000 covers 12.5 km corner to corner. Changing either setting keeps the other fixed and updates the ground coverage (supported range: 1–25 km). **Vertical scale** sets the relief multiplier (1×–3×); at 1× elevations use the same scale as horizontal distances. Preview slope labels reflect the resulting model.
+Choose **Real location** in the header to open `real.html`. Pan or click the map to centre the north-pointing hexagon, or submit a place name and choose a result. Set the print **Footprint** (50–500 mm) and choose a **Horizontal scale** from the dropdown. For example, 50 mm at 1:5,000 covers 250 m corner to corner. Changing either setting keeps the other fixed and updates the ground coverage (250 m–25 km). **Vertical scale** sets the relief multiplier (1×–3×); at 1× elevations use the same scale as horizontal distances. Preview slope labels reflect the resulting model.
 
 The model places vertices on detected summits and saddles, follows selected ridges and valleys with mesh edges, and uses the remaining facets where the simplified surface differs most from the elevation data. Raising **Detail** (14–1,200 terrain facets) also increases sampling along the straight hexagon sides. Vertical walls join the terrain to a level base. Terrain is approximate: low-poly sampling can still miss narrow features.
 
 Turn on **Compass and scale engraving** to recess N, S, W and E and the horizontal scale (for example, `1:50,000`) into the printed side walls. E and W sit at the wall centres; N and S sit beside the pointed tips. The scale goes on a spare wall. The marks are 4 mm tall and 0.6 mm deep. Marks that don't fit are omitted and listed in the settings.
+
+Turn on **Raised contours** for single-filament contour lines in the STL. Choose a 50, 100, 200, 500 or 1,000 m interval. The lines are about 0.2 mm wide and 0.2 mm high, with no extra width on index contours. Check the slicer preview: a standard 0.4 mm nozzle may not reproduce details this fine. Where space permits, a small raised plaque beside every fifth contour carries its engraved elevation in metres. The engraving stays within the plaque without cutting into the shell. You can show or hide slope labels independently of contours. Lines that get too fine on steep slopes are a reason to choose a wider interval.
 
 The share link and dated STL filename include the coordinates, horizontal scale, vertical scale and print settings. Links retain their saved scale even if it is not a preset. Links with an older `km` parameter preserve their ground coverage by converting it to a horizontal scale at the saved footprint. The layout no longer depends on a random seed.
 

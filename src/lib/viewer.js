@@ -99,7 +99,7 @@ export function createViewer(container) {
 }
 
 // Preview-only slope label for one facet; never part of the exported model.
-export function makeAngleSprite(angle) {
+function makeAngleSprite(angle) {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 64;
@@ -120,9 +120,8 @@ export function makeAngleSprite(angle) {
   return sprite;
 }
 
-// A built geometry as it is shown on both pages: flat-shaded facets, their
-// edges, and a slope label on every outer facet (labels are preview only).
-export function makeTerrainMesh(geometry, name) {
+// Render the finished model, but measure slope on the undecorated facets.
+export function makeTerrainMesh(geometry, name, slopePositions = geometry.getAttribute('position')) {
   // An explicit base colour is a reliable fallback across WebGL colour
   // management settings.
   const material = new THREE.MeshStandardMaterial({ color: '#b7d0bc', flatShading: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide });
@@ -130,12 +129,25 @@ export function makeTerrainMesh(geometry, name) {
   terrain.name = name;
   terrain.renderOrder = 1;
   terrain.frustumCulled = false;
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 1), new THREE.LineBasicMaterial({ color: '#30463f', transparent: true, opacity: 0.82 }));
-  edges.name = 'Low-poly facet edges';
-  edges.renderOrder = 3;
-  terrain.add(edges);
-  const position = geometry.getAttribute('position');
-  geometry.userData.outerFaces.forEach(([ia, ib, ic]) => {
+  if (!geometry.userData.contours?.levels.length) {
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 1), new THREE.LineBasicMaterial({ color: '#30463f', transparent: true, opacity: 0.82 }));
+    edges.name = 'Low-poly facet edges';
+    edges.renderOrder = 3;
+    terrain.add(edges);
+  }
+  terrain.userData.slopePositions = slopePositions;
+  return terrain;
+}
+
+export function setSlopeAnglesVisible(terrain, visible) {
+  if (!terrain) return;
+  const existing = terrain.getObjectByName('Slope angles');
+  if (existing) { existing.visible = visible; return; }
+  if (!visible) return;
+  const labels = new THREE.Group();
+  labels.name = 'Slope angles';
+  const position = terrain.userData.slopePositions;
+  terrain.geometry.userData.outerFaces.forEach(([ia, ib, ic]) => {
     const a = new THREE.Vector3().fromBufferAttribute(position, ia);
     const b = new THREE.Vector3().fromBufferAttribute(position, ib);
     const c = new THREE.Vector3().fromBufferAttribute(position, ic);
@@ -144,7 +156,7 @@ export function makeTerrainMesh(geometry, name) {
     const angle = Math.round(THREE.MathUtils.radToDeg(Math.atan2(Math.hypot(normal.x, normal.y), Math.abs(normal.z))));
     const label = makeAngleSprite(angle);
     label.position.copy(a.add(b).add(c).multiplyScalar(1 / 3).addScaledVector(normal, 2.0));
-    terrain.add(label);
+    labels.add(label);
   });
-  return terrain;
+  terrain.add(labels);
 }

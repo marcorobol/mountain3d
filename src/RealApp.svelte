@@ -4,10 +4,11 @@
   import 'leaflet/dist/leaflet.css';
   import { makeShellGeometry, makeSolidGeometry } from './lib/geometry.js';
   import { compassWallDetails } from './lib/compass.js';
-  import { createViewer, makeTerrainMesh } from './lib/viewer.js';
+  import { addTerrainContours } from './lib/contours.js';
+  import { createViewer, makeTerrainMesh, setSlopeAnglesVisible } from './lib/viewer.js';
   import { limitsOf, readParams, shareUrl } from './lib/link.js';
   import { realSpec as spec } from './lib/specs.js';
-  import { scalePresets, coverageLimits, groundCoverageKm, supportsCoverage, readRealSettings } from './lib/realScale.js';
+  import { contourIntervals, scalePresets, coverageLimits, groundCoverageKm, supportsCoverage, readRealSettings } from './lib/realScale.js';
   import { geometryForStl, encodeBinaryStl, downloadBlob, exportFileName } from './lib/export.js';
   import { loadTerrain, hexagonLatLng } from './lib/dem.js';
   import { buildRealTerrain, hexagonSegments, simplifyRealTerrain } from './lib/realModel.js';
@@ -24,6 +25,9 @@
   let centerMark;
   let resizingMap = false;
   let model;
+  let terrainMesh;
+  let showSlopeAngles = !settings.showContours;
+  $: setSlopeAnglesVisible(terrainMesh, showSlopeAngles);
   let mounted = false;
   let buildId = 0;
   let patchKey;
@@ -36,6 +40,7 @@
   let modelHeight = 0;
   let solidModel = false;
   let compassMarks = [];
+  let contourInfo;
   $: missingCompassMarks = ['N', 'S', 'W', 'E', 'horizontal scale'].filter((mark) => !compassMarks.includes(mark));
   let printableStlMesh = null;
   let mapExpanded = false;
@@ -123,6 +128,7 @@
       modelHeight = 0;
       framed = '';
       solidModel = false;
+      terrainMesh = null;
       viewer.newModel();
       syncShareUrl();
       return;
@@ -155,11 +161,16 @@
           geometry = makeSolidGeometry(built.positions, built.indices, wallDetails);
         }
       }
+      const slopePositions = geometry.getAttribute('position');
+      if (config.showContours) addTerrainContours(geometry, built.positions, surfaceCache.surface.heights, config.contourInterval);
+      contourInfo = geometry.userData.contours;
       geometry.computeBoundingSphere();
+      geometry.computeBoundingBox();
       model = viewer.newModel();
-      model.add(makeTerrainMesh(geometry, 'Real terrain'));
+      terrainMesh = makeTerrainMesh(geometry, 'Real terrain', slopePositions);
+      model.add(terrainMesh);
       footprint = built.footprint;
-      modelHeight = built.heightMm;
+      modelHeight = geometry.boundingBox.max.z;
       terrainInfo = {
         minElev: built.minElev, maxElev: built.maxElev, mpp: terrain.metersPerPixel,
         source: terrain.source, attributionUrl: terrain.attributionUrl, fallback: terrain.fallback,
@@ -369,6 +380,19 @@
           <p class="hint">Recesses N, S, W, E and the horizontal scale into the side walls.</p>
           {#if status === 'ready' && missingCompassMarks.length}
             <p class="hint" role="status">Not enough room to engrave: {missingCompassMarks.join(', ')}.</p>
+          {/if}
+        {/if}
+        <label class="switch"><input type="checkbox" bind:checked={showSlopeAngles} /><span></span>Show slope angles</label>
+        <label class="switch"><input type="checkbox" bind:checked={settings.showContours} on:change={rebuild} /><span></span>Raised contours</label>
+        {#if settings.showContours}
+          <label>Contour interval
+            <select class="scale-field" bind:value={settings.contourInterval} on:change={scheduleRebuild}>
+              {#each contourIntervals as interval}<option value={interval}>{interval} m</option>{/each}
+            </select>
+          </label>
+          <p class="hint">Lines are about 0.2 mm wide and 0.2 mm high. Index elevations (every {settings.contourInterval * 5} m) are engraved where there is room.</p>
+          {#if status === 'ready' && contourInfo}
+            <p class="hint" role="status">{contourInfo.levels.length} contour levels · {contourInfo.labels.length} engraved elevations.{contourInfo.crowded ? ' Lines narrow on steep slopes; try a wider interval.' : ''}</p>
           {/if}
         {/if}
       </div>
