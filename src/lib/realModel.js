@@ -1,5 +1,6 @@
-import Delaunator from 'delaunator';
+import triangulate from 'cdt2d';
 import { pointInPolygon } from './geometry.js';
+import { addBreaklines, distanceToSegment, refinementCandidates, saddleCandidates } from './terrainFeatures.js';
 
 // Turn a patch of real terrain into the same kind of model as the invented
 // page: a convex outline on the ground, a sparse set of points with heights
@@ -9,14 +10,6 @@ import { pointInPolygon } from './geometry.js';
 // local Mercator pixels, so this module can be verified headlessly.
 
 const MIN_HEIGHT_MM = 1.5;
-
-function seeded(seed) {
-  let value = (seed >>> 0) || 1;
-  return () => {
-    value = (1664525 * value + 1013904223) >>> 0;
-    return value / 4294967296;
-  };
-}
 
 // Regular hexagon with one corner pointing north, centred on the origin, in
 // pixels (y grows southwards, like Mercator).
@@ -49,7 +42,7 @@ export function hexagonOutline(radius, segments = 2) {
 // sampled terrain, so the summit vertex stands on the real top.
 function refinePeak(sample, peak, outline, radius) {
   let { x, y } = peak, e = sample(x, y);
-  const step = radius / 50;
+  let step = radius / 50;
   for (let i = 0; i < 400; i += 1) {
     let best = null;
     for (let dy = -1; dy <= 1; dy += 1) {
@@ -61,8 +54,9 @@ function refinePeak(sample, peak, outline, radius) {
         if (ne > e && (!best || ne > best.e)) best = { x: nx, y: ny, e: ne };
       }
     }
-    if (!best) break;
-    ({ x, y, e } = best);
+    if (best) ({ x, y, e } = best);
+    else if (step > 0.25) step /= 2;
+    else break;
   }
   return { x, y, e };
 }
@@ -98,43 +92,52 @@ function findPeaks(sample, outline, radius) {
 
 // Lowest and highest ground inside the outline, on a dense grid: the model's
 // base is the lowest point, so this must not depend on where the vertices are.
-function elevationRange(sample, outline, radius) {
-  const steps = 64;
+function sampleGrid(sample, outline, corners, radius, spacing) {
+  const size = 97, start = -radius;
+  const step = 2 * radius / (size - 1);
+  const samples = new Float64Array(size * size).fill(NaN);
   let min = Infinity, max = -Infinity;
   const take = (x, y) => {
     const e = sample(x, y);
     if (e < min) min = e;
     if (e > max) max = e;
   };
-  for (let j = 0; j <= steps; j += 1) {
-    for (let i = 0; i <= steps; i += 1) {
-      const x = -radius + (2 * radius * i) / steps, y = -radius + (2 * radius * j) / steps;
-      if (pointInPolygon(x, y, outline)) take(x, y);
+  for (let j = 0; j < size; j += 1) {
+    for (let i = 0; i < size; i += 1) {
+      const x = start + step * i, y = start + step * j;
+      if (!pointInPolygon(x, y, corners)) continue;
+      take(x, y);
+      if (pointInPolygon(x, y, corners, spacing * 0.3)) samples[j * size + i] = sample(x, y);
     }
   }
   outline.forEach(([x, y]) => take(x, y));
-  return { min, max };
+  return { min, max, step, start, size, samples };
 }
 
-// terrain: { sample(x, y), radiusPx, metersPerPixel }  (x, y relative to the
-// patch centre). Returns the outer terrain mesh in millimetres, Z up, north up.
-export function buildRealTerrain(terrain, { facetCount, baseSize, verticalScale, randomSeed }) {
-  const { sample, radiusPx, metersPerPixel } = terrain;
-  const random = seeded(randomSeed);
+// Select terrain vertices in DEM coordinates independently of print scaling.
+export function simplifyRealTerrain({ sample, radiusPx }, facetCount) {
   const segments = hexagonSegments(facetCount);
   const outline = hexagonOutline(radiusPx, segments);
   const corners = hexagonCorners(radiusPx);
   const spacing = radiusPx / segments;
-  const { min: minElev, max: maxElev } = elevationRange(sample, outline, radiusPx);
-  const mmPerPx = baseSize / (2 * radiusPx);
-  const mmPerMetre = mmPerPx / metersPerPixel;
+  const grid = sampleGrid(sample, outline, corners, radiusPx, spacing);
+  const minElev = grid.min;
 
   // Same density rule as the invented page.
   const pointCount = Math.max(outline.length + 2, Math.ceil((facetCount + 2 + outline.length) / 2));
   const interiorCount = pointCount - outline.length;
 
-  const peaks = findPeaks(sample, corners, radiusPx).slice(0, Math.max(1, Math.floor(interiorCount / 3)));
+  const relief = grid.max - grid.min;
+  const peaks = relief > 1e-8 ? findPeaks(sample, corners, radiusPx).slice(0, Math.max(1, Math.floor(interiorCount / 5))) : [];
   const accepted = peaks.map((p) => [p.x, p.y]);
+  if (relief > 1e-8 && interiorCount >= 12) {
+    const peakCount = accepted.length;
+    for (const { point: p } of saddleCandidates(sample, corners, radiusPx, spacing, relief)) {
+      if (accepted.some(([x, y]) => Math.hypot(p[0] - x, p[1] - y) < spacing)) continue;
+      accepted.push(p);
+      if (accepted.length - peakCount >= Math.ceil(interiorCount * 0.035)) break;
+    }
+  }
   // Stagger a row of interior points behind the edge segments. At very low
   // detail there aren't enough vertices for a row and a usable interior.
   if (segments > 2 && 6 * (segments - 1) <= interiorCount * 0.8) {
@@ -142,65 +145,83 @@ export function buildRealTerrain(terrain, { facetCount, baseSize, verticalScale,
     for (let side = 0; side < 6; side += 1) {
       const a = corners[side], b = corners[(side + 1) % 6];
       for (let j = 0; j < segments - 1 && accepted.length < interiorCount; j += 1) {
-        const t = (j + 0.85 + (random() - 0.5) * 0.2) / segments;
+        const t = (j + 0.85) / segments;
         const x = (a[0] + (b[0] - a[0]) * t) * insetScale;
         const y = (a[1] + (b[1] - a[1]) * t) * insetScale;
         if (accepted.every(([u, v]) => Math.hypot(u - x, v - y) > spacing * 0.4)) accepted.push([x, y]);
       }
     }
   }
-  let need = interiorCount - accepted.length;
-  const cell = Math.sqrt(((3 * Math.sqrt(3)) / 2) * radiusPx ** 2 / Math.max(1, interiorCount));
-  const relaxations = [0.75, 0.55, 0.4, 0.28, 0.18, 0];
-  for (const factor of relaxations) {
-    if (need <= 0) break;
-    const minDist = cell * factor;
-    const candidates = [];
-    for (let y = -radiusPx; y <= radiusPx; y += cell) {
-      for (let x = -radiusPx; x <= radiusPx; x += cell) {
-        candidates.push([x + (random() - 0.5) * cell * 0.8, y + (random() - 0.5) * cell * 0.8]);
+  const points = [...outline, ...accepted];
+  const edges = addBreaklines(points, sample, corners, radiusPx, spacing,
+    Math.min(pointCount - points.length, Math.floor(interiorCount * 0.3)), relief);
+  // Give the triangulator a tiny convex bow along each side so every edge
+  // sample survives triangulation. Exported geometry uses the straight sides.
+  const triangulationPoints = points.map(([x, y], i) => {
+    const t = (i % segments) / segments;
+    const scale = i < outline.length ? 1 + 1e-5 * t * (1 - t) : 1;
+    return [x * scale, y * scale];
+  });
+  const heights = points.map(([x, y]) => sample(x, y));
+  let faces = triangulate(triangulationPoints, edges);
+  function addPoint(p) {
+    points.push(p);
+    triangulationPoints.push(p);
+    heights.push(sample(...p));
+  }
+  while (points.length < pointCount) {
+    const ranked = refinementCandidates(points, heights, faces, grid, spacing, relief);
+    const batch = [];
+    const batchSize = Math.min(pointCount - points.length, Math.max(1, Math.round(faces.length / 8)), 48);
+    for (const { point: p } of ranked) {
+      if (points.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < spacing * 0.17)) continue;
+      if (batch.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < spacing * 0.5)) continue;
+      if (edges.some(([a, b]) => distanceToSegment(p, points[a], points[b]) < spacing * 0.10)) continue;
+      batch.push(p);
+      if (batch.length === batchSize) break;
+    }
+    if (batch.length === 0) {
+      // Grid exhausted: subdivide the broadest triangle at its centroid.
+      let widestArea = 0, center;
+      for (const face of faces) {
+        const [a, b, c] = face.map((i) => points[i]);
+        const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+        if (area > widestArea) {
+          widestArea = area;
+          center = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
+        }
       }
+      if (!center) throw new Error('Could not refine the terrain mesh.');
+      batch.push(center);
     }
-    for (let i = candidates.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(random() * (i + 1));
-      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
-    }
-    for (const [x, y] of candidates) {
-      if (need <= 0) break;
-      if (!pointInPolygon(x, y, corners, Math.min(radiusPx * 0.06, spacing * 0.5))) continue;
-      if (accepted.some(([ax, ay]) => Math.hypot(ax - x, ay - y) < minDist)) continue;
-      accepted.push([x, y]);
-      need -= 1;
-    }
+    batch.forEach(addPoint);
+    faces = triangulate(triangulationPoints, edges);
   }
 
-  const points = [...outline, ...accepted];
+  if (faces.length !== 2 * points.length - outline.length - 2) throw new Error('Could not triangulate the hexagon boundary.');
+  return { points, heights, minElev, maxElev: Math.max(grid.max, ...heights), indices: faces.flat(), featureEdges: edges };
+}
+
+export function buildRealTerrain(terrain, { facetCount, baseSize, verticalScale }, surface = simplifyRealTerrain(terrain, facetCount)) {
+  const { radiusPx, metersPerPixel } = terrain;
+  const { points, heights, minElev, maxElev, indices, featureEdges } = surface;
+  const mmPerPx = baseSize / (2 * radiusPx);
+  const mmPerMetre = mmPerPx / metersPerPixel;
   const positions = [];
   let topMm = 0;
-  points.forEach(([x, y]) => {
-    const z = Math.max(MIN_HEIGHT_MM, (sample(x, y) - minElev) * mmPerMetre * verticalScale);
+  points.forEach(([x, y], i) => {
+    const z = Math.max(MIN_HEIGHT_MM, (heights[i] - minElev) * mmPerMetre * verticalScale);
     topMm = Math.max(topMm, z);
     // Pixel y grows southwards; the model has north up.
     positions.push(x * mmPerPx, -y * mmPerPx, z);
   });
-  // A tiny convex bow in the triangulation input makes each straight-side
-  // sample a hull vertex. Elevations and exported XY use the exact outline.
-  const mesh = Delaunator.from(points.map(([x, y], i) => {
-    const t = (i % segments) / segments;
-    const scale = i < outline.length ? 1 + 1e-5 * t * (1 - t) : 1;
-    return [x * scale, y * scale];
-  }));
-  if (mesh.hull.length !== outline.length || mesh.hull.some((i, j, hull) => {
-    const step = Math.abs(i - hull[(j + 1) % hull.length]);
-    return i >= outline.length || (step !== 1 && step !== outline.length - 1);
-  })) throw new Error('Could not triangulate the hexagon boundary.');
-  const indices = Array.from(mesh.triangles);
   // reliefMm is the full climb of the patch; heightMm is what the model really
   // reaches. They differ when the top of the terrain lies on the outline, where
   // the vertical wall cuts it off.
   return {
     positions,
     indices,
+    featureEdges,
     footprint: { x: Math.sqrt(3) * radiusPx * mmPerPx, y: 2 * radiusPx * mmPerPx },
     reliefMm: (maxElev - minElev) * mmPerMetre * verticalScale,
     heightMm: topMm,

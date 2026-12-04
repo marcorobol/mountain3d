@@ -4,7 +4,7 @@ import { terrainFromTiles } from '../src/lib/dem.js';
 import { encodeBinaryStl, exportFileName, geometryForStl } from '../src/lib/export.js';
 import { makeShellGeometry, makeSolidGeometry } from '../src/lib/geometry.js';
 import { readParams, writeParams } from '../src/lib/link.js';
-import { buildRealTerrain, hexagonOutline, hexagonSegments } from '../src/lib/realModel.js';
+import { buildRealTerrain, hexagonOutline, hexagonSegments, simplifyRealTerrain } from '../src/lib/realModel.js';
 import { inventedSpec, realDefaults, realSpec } from '../src/lib/specs.js';
 
 function verifyClosed(geometry) {
@@ -66,6 +66,32 @@ test('flat elevations produce a printable solid without holes', () => {
   verifyClosed(mesh);
 });
 
+test('ridge crests and valley bottoms become actual edges, with no random seed', () => {
+  for (const sign of [-1, 1]) {
+    const terrain = { radiusPx: 100, sample: (x, y) => 1000 + sign * 350 * Math.exp(-((x - 13) ** 2) / 35) + y };
+    const surface = simplifyRealTerrain(terrain, 150);
+    assert.deepEqual(simplifyRealTerrain(terrain, 150), surface);
+    assert(surface.featureEdges.length >= 4);
+    const meshEdges = new Set();
+    for (let i = 0; i < surface.indices.length; i += 3) {
+      const face = surface.indices.slice(i, i + 3);
+      for (let j = 0; j < 3; j += 1) meshEdges.add([face[j], face[(j + 1) % 3]].sort((a, b) => a - b).join('/'));
+    }
+    for (const [a, b] of surface.featureEdges) {
+      assert(meshEdges.has(`${a}/${b}`));
+      assert(Math.abs(surface.points[a][0] - 13) < 1);
+      assert(Math.abs(surface.points[b][0] - 13) < 1);
+    }
+  }
+});
+
+test('a prominent off-centre summit is anchored even at low detail', () => {
+  const terrain = { radiusPx: 100, sample: (x, y) => 500 + 1600 * Math.exp(-((x - 19.3) ** 2 + (y + 27.1) ** 2) / 130) };
+  const { points, heights } = simplifyRealTerrain(terrain, 14);
+  const peak = points[heights.indexOf(Math.max(...heights))];
+  assert(Math.hypot(peak[0] - 19.3, peak[1] + 27.1) < 0.3);
+});
+
 test('high detail reduces whole edge triangles, not just their edges on the hexagon', () => {
   const terrain = { sample: (x, y) => 500 + x - y, radiusPx: 100, metersPerPixel: 10 };
   const config = { ...realDefaults, facetCount: 1200 };
@@ -95,6 +121,7 @@ test('DEM interpolation is centred on the patch and rejects entirely missing dat
 test('both page specs round-trip all valid settings, including the invented default of d72', () => {
   const invented = readParams(inventedSpec, 's=300&h=108&f=30&v=17&r=0.35&w=10&p=1&d=72&solid=0');
   assert.equal(invented.summitSeparation, 72);
+  assert.deepEqual(readParams(realSpec, 'f=300&v=123'), { facetCount: 300 });
   for (const [spec, defaults] of [[inventedSpec, invented], [realSpec, realDefaults]]) {
     for (let i = 0; i <= 100; i += 1) {
       const config = { ...defaults };
@@ -107,5 +134,5 @@ test('both page specs round-trip all valid settings, including the invented defa
     }
   }
   assert.match(exportFileName(realSpec, { ...realDefaults, lon: -112.1121 }, 'stl'),
-    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_km4\.0_x1\.0_s300_f30_w10_v17_solid0\.stl$/);
+    /^m3d_\d{4}-\d{2}-\d{2}_45\.9763N_112\.1121W_km4\.0_x1\.0_s300_f30_w10_solid0\.stl$/);
 });

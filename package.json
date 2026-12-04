@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "delaunator": "^5.1.0",
+    "cdt2d": "^1.0.0",
     "leaflet": "^1.9.4",
     "three": "^0.177.0"
   },

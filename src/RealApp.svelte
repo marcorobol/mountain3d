@@ -8,7 +8,7 @@
   import { realSpec as spec, realDefaults } from './lib/specs.js';
   import { geometryForStl, encodeBinaryStl, downloadBlob, exportFileName } from './lib/export.js';
   import { loadTerrain, hexagonLatLng } from './lib/dem.js';
-  import { buildRealTerrain } from './lib/realModel.js';
+  import { buildRealTerrain, simplifyRealTerrain } from './lib/realModel.js';
 
   const limits = limitsOf(spec);
   // Every setting is always in the query string, so a link reproduces the model.
@@ -24,6 +24,7 @@
   let buildId = 0;
   let patchKey;
   let patchPromise;
+  let surfaceCache;
   let status = 'loading';
   let statusMessage = 'Loading terrain…';
   let terrainInfo = null;
@@ -96,7 +97,10 @@
       }
       const terrain = await patchPromise;
       if (id !== buildId) return; // superseded by a newer request
-      const built = buildRealTerrain(terrain, config);
+      if (surfaceCache?.terrain !== terrain || surfaceCache.facetCount !== config.facetCount) {
+        surfaceCache = { terrain, facetCount: config.facetCount, surface: simplifyRealTerrain(terrain, config.facetCount) };
+      }
+      const built = buildRealTerrain(terrain, config, surfaceCache.surface);
       let geometry;
       if (config.fullyFilled) {
         geometry = makeSolidGeometry(built.positions, built.indices);
@@ -145,13 +149,6 @@
     const radius = Math.hypot(footprint.y / 2, modelHeight / 2);
     const needed = radius * 1.08 / Math.sin(halfFov);
     viewer.camera.position.copy(controls.target).add(offset.setLength(Math.max(offset.length(), needed)));
-  }
-
-  function shufflePoints() {
-    const [min, max] = limits.randomSeed;
-    const next = min + ((settings.randomSeed - min + 1 + Math.floor(Math.random() * (max - min))) % (max - min + 1));
-    settings = { ...settings, randomSeed: next };
-    rebuild();
   }
 
   // --- Share and export ---
@@ -279,7 +276,7 @@
 
   <section class="workspace real-workspace" class:map-expanded={mapExpanded}>
     <aside class="controls">
-      <div class="variant-bar"><span class="coords">{fmtCoord(settings.lat, 'N', 'S')} · {fmtCoord(settings.lon, 'E', 'W')}</span><button class="ghost" on:click={shufflePoints}>Shuffle points</button></div>
+      <div class="variant-bar"><span class="coords">{fmtCoord(settings.lat, 'N', 'S')} · {fmtCoord(settings.lon, 'E', 'W')}</span></div>
       <div class="panel-intro">
         <p class="eyebrow">REAL LOCATION</p>
         <h2>Pick a place on the map</h2>
@@ -303,7 +300,8 @@
       <div class="control-group">
         <div class="section-title">Shape</div>
         <label>Footprint <strong>{Math.round(footprint.x)} × {Math.round(footprint.y)} mm</strong><input type="range" min={limits.baseSize[0]} max={limits.baseSize[1]} step={limits.baseSize[2]} bind:value={settings.baseSize} on:input={rebuild} /></label>
-        <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min={limits.facetCount[0]} max={limits.facetCount[1]} step={limits.facetCount[2]} bind:value={settings.facetCount} on:input={rebuild} /></label>
+        <label>Detail <strong>~{settings.facetCount} facets</strong><input type="range" min={limits.facetCount[0]} max={limits.facetCount[1]} step={limits.facetCount[2]} bind:value={settings.facetCount} on:input={scheduleRebuild} /></label>
+        <p class="hint">More facets preserve smaller terrain features.</p>
         <label>Shell thickness <strong>{settings.shellThickness} mm{solidModel ? ' · solid' : ''}</strong><input type="range" min={limits.shellThickness[0]} max={limits.shellThickness[1]} step={limits.shellThickness[2]} bind:value={settings.shellThickness} on:input={rebuild} disabled={settings.fullyFilled} /></label>
         <label class="switch"><input type="checkbox" bind:checked={settings.fullyFilled} on:change={rebuild} /><span></span>Fully filled</label>
         {#if settings.fullyFilled}<p class="hint">Prints a solid model at any size, ignoring the shell thickness.</p>{/if}

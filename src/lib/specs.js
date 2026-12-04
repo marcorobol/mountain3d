@@ -15,7 +15,7 @@ export const inventedSpec = {
 };
 
 // Real terrain (real.html). `km` is the corner-to-corner size of the hexagonal
-// footprint; `x` the vertical exaggeration; `v` seeds the point layout.
+// footprint; `x` is the vertical exaggeration.
 const hemisphere = (value, positive, negative) => `${Math.abs(value).toFixed(4)}${value >= 0 ? positive : negative}`;
 
 export const realSpec = {
@@ -26,7 +26,6 @@ export const realSpec = {
   s: { name: 'baseSize', min: 200, max: 500, step: 10 },
   f: { name: 'facetCount', min: 14, max: 1200, step: 2 },
   w: { name: 'shellThickness', min: 5, max: 150, step: 1 },
-  v: { name: 'randomSeed', min: 1, max: 9999, step: 1 },
   solid: { name: 'fullyFilled', flag: true },
 };
 
@@ -38,6 +37,5 @@ export const realDefaults = {
   baseSize: 300,
   facetCount: 30,
   shellThickness: 10,
-  randomSeed: 17,
   fullyFilled: false,
 };
