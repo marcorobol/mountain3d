@@ -1,5 +1,5 @@
 <script>
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
   import { makeShellGeometry, makeSolidGeometry } from './lib/geometry.js';
@@ -43,13 +43,15 @@
   }
 
   function initMap() {
-    const zoom = settings.sizeKm <= 2 ? 14 : settings.sizeKm <= 4 ? 13 : 12;
-    map = L.map(mapElement, { worldCopyJump: true }).setView([settings.lat, settings.lon], zoom);
+    const outline = hexagonLatLng(settings.lat, settings.lon, settings.sizeKm);
+    map = L.map(mapElement, { worldCopyJump: true, trackResize: false });
+    const zoom = map.getBoundsZoom(L.latLngBounds(outline), false, L.point(48, 48));
+    map.setView([settings.lat, settings.lon], Math.min(14, zoom));
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
     }).addTo(map);
-    hexagon = L.polygon(hexagonLatLng(settings.lat, settings.lon, settings.sizeKm), { color: '#e99a61', weight: 2, fillOpacity: 0.14, interactive: false }).addTo(map);
+    hexagon = L.polygon(outline, { color: '#e99a61', weight: 2, fillOpacity: 0.14, interactive: false }).addTo(map);
     centerMark = L.marker([settings.lat, settings.lon], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'center-mark', html: '', iconSize: [14, 14] }) }).addTo(map);
     // While dragging, only the overlay follows; the (network) rebuild waits for the end.
     map.on('move', () => {
@@ -65,12 +67,6 @@
       scheduleRebuild();
     });
     map.on('click', (event) => map.panTo(event.latlng));
-  }
-
-  async function toggleMap() {
-    mapExpanded = !mapExpanded;
-    await tick();
-    map.invalidateSize({ pan: false });
   }
 
   // --- Model ---
@@ -124,7 +120,7 @@
       solidModel = geometry.userData.filled;
       printableStlMesh = geometryForStl(geometry);
       status = 'ready';
-      frame(built);
+      frame();
     } catch (error) {
       if (id !== buildId) return;
       status = 'error';
@@ -134,17 +130,21 @@
     syncShareUrl();
   }
 
-  // Keep the whole block in view, but only when its size changes: not on
-  // every thickness change, which would reset the user's orbit.
-  function frame(built) {
-    const key = `${Math.round(built.footprint.x)}x${Math.round(built.footprint.y)}x${Math.round(built.heightMm / 10)}`;
+  // Fit the block to its own viewport, including narrow windows, without
+  // resetting the orbit when the user changes thickness or detail.
+  function frame() {
+    if (!modelHeight || !viewport.clientHeight || !viewport.clientWidth) return;
+    const aspect = viewport.clientWidth / viewport.clientHeight;
+    const key = `${footprint.y}/${Math.round(modelHeight / 10)}/${aspect}`;
     if (key === framed) return;
     framed = key;
     const controls = viewer.controls;
-    controls.target.set(0, 0, built.heightMm * 0.35);
-    const needed = Math.max(built.footprint.x, built.footprint.y) * 1.15 + built.heightMm * 0.5;
     const offset = viewer.camera.position.clone().sub(controls.target);
-    if (offset.length() < needed) viewer.camera.position.copy(controls.target).add(offset.setLength(needed));
+    controls.target.set(0, 0, modelHeight / 2);
+    const halfFov = Math.atan(Math.tan(viewer.camera.fov * Math.PI / 360) * Math.min(aspect, 1));
+    const radius = Math.hypot(footprint.y / 2, modelHeight / 2);
+    const needed = radius * 1.08 / Math.sin(halfFov);
+    viewer.camera.position.copy(controls.target).add(offset.setLength(Math.max(offset.length(), needed)));
   }
 
   function shufflePoints() {
@@ -241,12 +241,19 @@
   onMount(() => {
     viewer = createViewer(viewport);
     initMap();
+    const layoutObserver = new ResizeObserver((entries) => {
+      if (entries.some(({ target }) => target === mapElement)) map.invalidateSize({ animate: false });
+      if (entries.some(({ target }) => target === viewport)) frame();
+    });
+    layoutObserver.observe(mapElement);
+    layoutObserver.observe(viewport);
     mounted = true;
     rebuild();
     return () => {
       mounted = false;
       buildId += 1;
       [rebuildTimer, shareTimer, copiedTimer].forEach(clearTimeout);
+      layoutObserver.disconnect();
       map?.remove();
       viewer.dispose();
     };
@@ -257,7 +264,7 @@
   <title>Mountain 3D Studio — Real location</title>
 </svelte:head>
 
-<main class="app-shell">
+<main class="app-shell real-shell">
   <header class="topbar">
     <div class="brand-mark">M3</div>
     <div>
@@ -270,7 +277,7 @@
     <div class="status-pill"><span></span> LIVE PREVIEW</div>
   </header>
 
-  <section class="workspace">
+  <section class="workspace real-workspace" class:map-expanded={mapExpanded}>
     <aside class="controls">
       <div class="variant-bar"><span class="coords">{fmtCoord(settings.lat, 'N', 'S')} · {fmtCoord(settings.lon, 'E', 'W')}</span><button class="ghost" on:click={shufflePoints}>Shuffle points</button></div>
       <div class="panel-intro">
@@ -314,29 +321,31 @@
       <div class="viewport" bind:this={viewport}></div>
       <div class="viewport-hud top-left"><span class="dot orange"></span> REAL TERRAIN / {fmtCoord(settings.lat, 'N', 'S')} {fmtCoord(settings.lon, 'E', 'W')}</div>
       <div class="dimensions"><span>MODEL</span><b>{Math.round(footprint.x)} × {Math.round(footprint.y)} × {Math.round(modelHeight)} mm</b></div>
-      <div class="viewport-hud bottom-left">Drag to rotate · Scroll or pinch to zoom · Pan the map to move the area</div>
+      <div class="viewport-hud bottom-left">Drag to rotate · Scroll or pinch to zoom</div>
       {#if status !== 'ready'}
         <div class="viewer-status" class:error={status === 'error'} role="status">{statusMessage}</div>
       {/if}
+    </section>
 
-      <div class="map-panel" class:expanded={mapExpanded}>
-        <div class="map-search">
+    <section id="location-map" class="map-panel" aria-label="Location map">
+      <div class="map-search">
+        <div class="map-toolbar">
           <form on:submit={runSearch}>
             <input type="search" aria-label="Place name" placeholder="Search a place…" bind:value={query} on:input={() => { results = []; searchMessage = ''; }} />
             <button type="submit" disabled={searching || !query.trim()}>{searching ? 'Searching…' : 'Search'}</button>
           </form>
-          {#if searchMessage}<div class="search-note" role="status">{searchMessage}</div>{/if}
-          {#if results.length}
-            <ul class="search-results">
-              {#each results as result (result.place_id)}
-                <li><button class="result" on:click={() => goTo(result)}><b>{result.name ?? result.display_name.split(',')[0]}</b><span>{result.display_name}</span></button></li>
-              {/each}
-            </ul>
-          {/if}
+          <button type="button" class="map-resize" aria-controls="location-map" aria-expanded={mapExpanded} aria-label={mapExpanded ? 'Restore map size' : 'Expand map'} on:click={() => { mapExpanded = !mapExpanded; }}>{mapExpanded ? 'Minimize' : 'Maximize'}</button>
         </div>
-        <div class="map" bind:this={mapElement}></div>
-        <button class="map-toggle" aria-expanded={mapExpanded} on:click={toggleMap}>{mapExpanded ? 'Collapse map' : 'Expand map'}</button>
+        {#if searchMessage}<div class="search-note" role="status">{searchMessage}</div>{/if}
+        {#if results.length}
+          <ul class="search-results">
+            {#each results as result (result.place_id)}
+              <li><button class="result" on:click={() => goTo(result)}><b>{result.name ?? result.display_name.split(',')[0]}</b><span>{result.display_name}</span></button></li>
+            {/each}
+          </ul>
+        {/if}
       </div>
+      <div class="map" bind:this={mapElement}></div>
     </section>
   </section>
 </main>
