@@ -115,7 +115,7 @@ function makeAngleSprite(angle) {
   // Depth testing prevents labels on far/hidden facets from being visible
   // through the mountain.
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: true, depthWrite: false }));
-  sprite.scale.set(13, 6.5, 1);
+  sprite.scale.set(6, 3, 1);
   sprite.renderOrder = 5;
   return sprite;
 }
