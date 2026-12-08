@@ -24,4 +24,7 @@ __pycache__/
 .vscode/
 *.swp
 
+# Local state of AI coding assistants
+.claude/
+
 tmp/
