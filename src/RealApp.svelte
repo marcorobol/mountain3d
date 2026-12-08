@@ -44,6 +44,10 @@
   $: missingCompassMarks = ['N', 'S', 'W', 'E', 'horizontal scale'].filter((mark) => !compassMarks.includes(mark));
   let printableStlMesh = null;
   let mapExpanded = false;
+  // True while the map is maximized and the location has moved since the last
+  // build. The preview is out of sight then, so no terrain is loaded for every
+  // pan or zoom: one rebuild catches up when the map is restored.
+  let deferredRebuild = false;
   let framed = '';
 
   const fmtCoord = (value, positive, negative) => `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
@@ -98,9 +102,22 @@
       const { lat, lon } = readParams(spec, new URLSearchParams({ lat: center.lat, lon: center.wrap().lng }));
       if (lat === settings.lat && lon === settings.lon) return;
       settings = { ...settings, lat, lon };
-      scheduleRebuild();
+      if (mapExpanded) {
+        deferredRebuild = true;
+        syncShareUrl();
+      } else {
+        scheduleRebuild();
+      }
     });
     map.on('click', (event) => map.panTo(event.latlng));
+  }
+
+  function toggleMapSize() {
+    mapExpanded = !mapExpanded;
+    if (!mapExpanded && deferredRebuild) {
+      deferredRebuild = false;
+      scheduleRebuild();
+    }
   }
 
   // --- Model ---
@@ -116,6 +133,8 @@
   async function rebuild() {
     if (!mounted || !viewer) return;
     clearTimeout(rebuildTimer);
+    // Whatever is built now catches up with the current location.
+    deferredRebuild = false;
     const id = ++buildId;
     const config = { ...settings };
     const sizeKm = groundCoverageKm(config);
@@ -235,7 +254,7 @@
   }
 
   function exportStl() {
-    if (!printableStlMesh || status !== 'ready') return;
+    if (!printableStlMesh || status !== 'ready' || deferredRebuild) return;
     downloadBlob(exportFileName(spec, settings, 'stl'), encodeBinaryStl(printableStlMesh.positions, printableStlMesh.indices), 'model/stl');
   }
 
@@ -399,7 +418,8 @@
 
       <div class="actions">
         <button class="ghost share" on:click={copyLink} disabled={status !== 'ready'}>{linkCopied ? 'Link copied' : 'Copy link to this model'}</button>
-        <button class="primary" on:click={exportStl} disabled={status !== 'ready'}>Export printable STL</button>
+        {#if deferredRebuild}<p class="hint" role="status">Map maximized: the model is rebuilt, and can be exported, once you minimize the map.</p>{/if}
+        <button class="primary" on:click={exportStl} disabled={status !== 'ready' || deferredRebuild}>Export printable STL</button>
       </div>
 
       <p class="attribution">Map and search © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>
@@ -412,6 +432,8 @@
       <div class="viewport-hud bottom-left">Drag to rotate · Scroll or pinch to zoom</div>
       {#if status !== 'ready'}
         <div class="viewer-status" class:error={status === 'error'} role="status">{statusMessage}</div>
+      {:else if deferredRebuild}
+        <div class="viewer-status" role="status">Map maximized: minimize it to update this preview.</div>
       {/if}
     </section>
 
@@ -422,7 +444,7 @@
             <input type="search" aria-label="Place name" placeholder="Search a place…" bind:value={query} on:input={() => { results = []; searchMessage = ''; }} />
             <button type="submit" disabled={searching || !query.trim()}>{searching ? 'Searching…' : 'Search'}</button>
           </form>
-          <button type="button" class="map-resize" aria-controls="location-map" aria-expanded={mapExpanded} aria-label={mapExpanded ? 'Restore map size' : 'Expand map'} on:click={() => { mapExpanded = !mapExpanded; }}>{mapExpanded ? 'Minimize' : 'Maximize'}</button>
+          <button type="button" class="map-resize" aria-controls="location-map" aria-expanded={mapExpanded} aria-label={mapExpanded ? 'Restore map size' : 'Expand map'} on:click={toggleMapSize}>{mapExpanded ? 'Minimize' : 'Maximize'}</button>
         </div>
         {#if searchMessage}<div class="search-note" role="status">{searchMessage}</div>{/if}
         {#if results.length}
